@@ -3323,6 +3323,7 @@ var BlastBulananMonthGate={
 // -- jangan over-hide data lama yg belum lengkap.
 function applyBlastFullGate(recs,isSup){
   if(isSup)return recs;
+  var _gateToday=localDateStr(new Date().toISOString());
   return recs.filter(function(r){
     var months=(r.cohortMonths||r.bulan||'').split(',').filter(Boolean);
     var monthOk=!months.length||months.some(function(m){return BlastMonthGate.isReleased(m);});
@@ -3335,9 +3336,30 @@ function applyBlastFullGate(recs,isSup){
     var termin=String(r.termin||'').trim();
     if(!termin)return true;
     if(BlastTerminGate.isReleased(termin))return true;
-    if(termin==='Bulanan')return months.some(function(m){return BlastBulananMonthGate.isReleased(m);});
+    if(termin==='Bulanan'){
+      // 19 Nov (operator, urgent): Bulanan KELIHATAN agen mulai hari H+2 (tanggal H+2 <= hari ini) dan seterusnya;
+      // sebelum H+2 tetap hidden. Tidak otomatis masuk program: filter 'Jadwal Blast' H+2 tetap cuma yg jatuh HARI INI
+      // (checkpointsDueOn tidak diubah), sisanya agen cari sendiri lewat filter. Tetap kena gate bulan + HWCZ di atas;
+      // leader menutup program H+2 (BlastCheckpointGate) -> Bulanan hidden lagi.
+      if(BlastCheckpointGate.isReleased('H+2')){
+        var _h2=checkpointDateStr(r.expiryDate,2);
+        if(_h2&&_h2<=_gateToday)return true;
+      }
+      return months.some(function(m){return BlastBulananMonthGate.isReleased(m);});
+    }
     return false;
   });
+}
+// 19 Nov (operator): Bulanan yang H+2-nya sudah lewat KELIHATAN agen tapi HANYA LIHAT -- nggak bisa dicentang,
+// nggak ikut Pilih Semua, nggak masuk CSV (cegah blast massal Bulanan lama). Tetap blastable kalau: leader (isSup),
+// gate Termin Bulanan dibuka leader, bulannya pengecualian BlastBulananMonthGate, atau H+2 jatuh HARI INI.
+function isBulananViewOnly(r,isSup){
+  if(isSup)return false;
+  if(String(r.termin||'').trim()!=='Bulanan')return false;
+  if(BlastTerminGate.isReleased('Bulanan'))return false;
+  var months=(r.cohortMonths||r.bulan||'').split(',').filter(Boolean);
+  if(months.some(function(m){return BlastBulananMonthGate.isReleased(m);}))return false;
+  return !checkpointsDueOn(r.expiryDate,null,false).some(function(cp){return cp.key==='H+2';});
 }
 
 // 11 Agu (insiden operator: "Gagal sync financials ... exceeded the quota" abis sync dari Jan):
@@ -4740,8 +4762,10 @@ function fmtMetricVal(val,unit){
 // Fallback: record lama pra-resync (belum ada phoneAlts) -> pakai r.phone tunggal.
 function buildExplodedRows(records){
   var rows=[];
+  var _isSupRows=Auth.isSuperior();
   for(var i=0;i<records.length;i++){
     var r=records[i];
+    var _viewOnly=isBulananViewOnly(r,_isSupRows);
     var alts=(r.phoneAlts&&r.phoneAlts.length)?r.phoneAlts:(r.phone?[normPhone(r.phone)]:[]);
     var srcs=(r.phoneAltsSrc&&r.phoneAltsSrc.length===alts.length)?r.phoneAltsSrc:[];
     var seen={};
@@ -4754,6 +4778,7 @@ function buildExplodedRows(records){
         isDummy:isDummyPhone(p),
         isGC:!!gcFlagMap[p],           // badge (semua GC, termasuk user)
         isGcBlast:gcBlocksBlast(p),    // CLM-13: exclude blast HANYA non-user GC
+        viewOnly:_viewOnly,            // 19 Nov: Bulanan lewat H+2 (agen) = lihat saja, nggak bisa di-blast
         lastBlastAt:recordLastBlastAt(r),expiryDate:r.expiryDate,
         assignedAgent:r.assignedAgent,record:r
       });
@@ -8279,13 +8304,13 @@ function blastTableRowsHtml(rows){
   return rows.map(function(row){
     // CLM-05 (operator 14 Jul): baris PER-NOMOR. Nomor internal/GC & dummy NGGAK bisa diblast -> checkbox
     // di-disable + nggak masuk seleksi. Nomor bersih = checkbox aktif. Group border tiap ganti outlet.
-    var blocked=row.isGcBlast||row.isDummy; // CLM-13: GC-user TIDAK diblokir (tetep bisa dicentang/blast)
+    var blocked=row.isGcBlast||row.isDummy||row.viewOnly; // CLM-13: GC-user TIDAK diblokir (tetep bisa dicentang/blast); 19 Nov: viewOnly = Bulanan lewat H+2 (agen)
     var chk=(!blocked&&csvSelectedIds.has(row.key))?'checked':'';
     var gcDisp=row.isGC?gcBlastBadge(row.phone):'';
     var dummyDisp=row.isDummy?' <span class="dummy-flag" title="Nomor dummy/placeholder — dikecualikan">🚫 dummy</span>':'';
     var rowCls=row.isDummy?'row-dummy':(row.isGcBlast?'row-gc':''); // CLM-13: user-GC nggak di-highlight blokir
     var srcBadge=row.phoneSource?'<span class="badge badge-gray" title="Sumber nomor dari sheet">'+row.phoneSource+'</span>':'<span style="color:var(--tx3)">—</span>';
-    var blastMark=blocked?'<span style="font-size:11px;color:var(--rd,#dc2626)" title="Nomor internal/dummy — di-skip">✕ skip</span>':'<span style="font-size:11px;color:var(--grn,#16a34a)">✓ blast</span>';
+    var blastMark=row.viewOnly?'<span style="font-size:11px;color:var(--tx3)" title="Bulanan yang H+2-nya sudah lewat: hanya untuk dilihat, tidak bisa di-blast dari dashboard">👁 lihat saja</span>':blocked?'<span style="font-size:11px;color:var(--rd,#dc2626)" title="Nomor internal/dummy — di-skip">✕ skip</span>':'<span style="font-size:11px;color:var(--grn,#16a34a)">✓ blast</span>';
     var dueToday=checkpointsDueOn(row.expiryDate,todayStr,isSup);
     var cadenceBadge=dueToday.length
       ?dueToday.map(function(cp){
@@ -10754,7 +10779,7 @@ function openCsvModal(){
   // (csvSelectedIds) = key per-nomor (id_nomor); CSV = TEPAT nomor yg dipilih. Nomor internal/GC & dummy
   // nggak bisa dipilih (checkbox disabled) -> otomatis kekecuali. Kosong = warn (nggak ada silent dump).
   var allRows=buildExplodedRows(recs);
-  var selRows=allRows.filter(function(row){return csvSelectedIds.has(row.key);});
+  var selRows=allRows.filter(function(row){return csvSelectedIds.has(row.key)&&!row.viewOnly;}); // 19 Nov: Bulanan lewat H+2 (agen) nggak pernah masuk CSV, walau ada state seleksi stale
   if(!selRows.length){
     toast('Belum ada nomor dipilih. Centang baris, atau klik "Pilih Semua" dulu.');
     return;
@@ -12739,7 +12764,7 @@ tabContent.addEventListener('click',function(e){
   else if(tgt.id==='sel-all-blast-btn'){
     // CLM-05 (operator 14 Jul): Pilih Semua = pilih nomor BERSIH doang (skip internal/GC + dummy) dari
     // yg lagi kefilter (blastFilteredRows). "filter Sarah -> Pilih Semua -> CSV" = nomor bersih Sarah.
-    var selRows=blastFilteredRows().filter(function(row){return!row.isGC&&!row.isDummy;});
+    var selRows=blastFilteredRows().filter(function(row){return!row.isGC&&!row.isDummy&&!row.viewOnly;});
     selRows.forEach(function(row){csvSelectedIds.add(row.key);});
     renderBlast();
     toast(selRows.length+' nomor bersih dipilih'+((blastAgentFilter.length||blastTerminFilter.length||blastExpMonthFilter.length||blastHwczFilter.length||blastPaketFilter.length||blastRespFilter.length||blastLastBlastFilter.length||(tarikCp&&tarikCp!=='all')||blastSearch||blastHidePaid||blastExpHistFrom||blastExpHistTo)?' (sesuai filter aktif)':''));
