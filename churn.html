@@ -2713,6 +2713,40 @@ function isDummyPhone(p){
   return false;
 }
 
+// 12 Nov (operator): pool Blast WABA (tabel + CSV) buang juga nomor yg awalannya BUKAN 628 (setelah
+// normPhone) -- WA nggak bisa kirim ke telepon rumah/awalan aneh. SENGAJA fungsi terpisah, BUKAN ubah
+// isDummyPhone (dipakai tab lain: My Worksheet/Responses Update; badge "Dummy" di sana nggak boleh geser).
+function isBlastDummyPhone(p){
+  if(isDummyPhone(p))return true;
+  return !/^628/.test(normPhone(p));
+}
+
+// 12 Nov (operator): header kolom B-dst di CSV format BARU. Satu kolom per variabel template, urut varNum.
+// Field baku -> nama snake_case tetap; (Manual) -> custom_<varNum>. Nama kembar dikasih suffix _<varNum>.
+var CSV_NEW_HEADER_MAP={
+  outletName:'nama_outlet',email:'email',productPackage:'paket',packageTier:'paket_aktif',
+  expiryDate:'exp_date',assignedAgent:'nama_agen',agentInitials:'initial_agent',
+  agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone'
+};
+// 13 Nov (operator): kolom B format Baru SELALU nama_outlet. Variabel Nama Outlet template (kalau ada)
+// dipindah ke kolom B (tanpa kolom ganda); kalau template nggak punya, kolom sintetis nama_outlet ditambah.
+function csvNewCols(variableMap){
+  var vms=(variableMap||[]).slice();
+  var idx=-1;
+  for(var j=0;j<vms.length;j++){if(vms[j].field==='outletName'){idx=j;break;}}
+  var first=(idx>=0)?vms.splice(idx,1)[0]:{field:'outletName',varNum:'0',label:''};
+  return [first].concat(vms);
+}
+function csvNewHeaders(cols){
+  var used={};
+  return (cols||[]).map(function(vm){
+    var h=(vm.field==='custom')?('custom_'+vm.varNum):(CSV_NEW_HEADER_MAP[vm.field]||('var_'+vm.varNum));
+    if(used[h])h=h+'_'+vm.varNum;
+    used[h]=1;
+    return h;
+  });
+}
+
 function cleanCsvField(s){
   // CLM-13: koma -> spasi (biar nggak kebaca kolom baru di CSV), buang double-quote LURUS + KERITING
   // (" " dari copy-paste juga mecahin CSV), newline -> spasi, collapse spasi ganda ("Toko, Jakarta"
@@ -4775,7 +4809,7 @@ function buildExplodedRows(records){
       rows.push({
         key:r.id+'_'+p,outletId:r.id,outletName:r.outletName,
         phone:p,phoneSource:srcs[j]||'',
-        isDummy:isDummyPhone(p),
+        isDummy:isBlastDummyPhone(p),
         isGC:!!gcFlagMap[p],           // badge (semua GC, termasuk user)
         isGcBlast:gcBlocksBlast(p),    // CLM-13: exclude blast HANYA non-user GC
         viewOnly:_viewOnly,            // 19 Nov: Bulanan lewat H+2 (agen) = lihat saja, nggak bisa di-blast
@@ -4804,7 +4838,7 @@ function buildCsvPhoneRows(records){
       seenInCase.add(p);
       rows.push({
         record:rec,phone:p,outletId:rec.id,outletName:rec.outletName,
-        isDummy:isDummyPhone(p),
+        isDummy:isBlastDummyPhone(p),
         isGC:!!gcFlagMap[p],
         isGcBlast:gcBlocksBlast(p) // CLM-13: exclude blast HANYA non-user GC
       });
@@ -10830,8 +10864,18 @@ function openCsvModal(){
     +'<input type="number" id="csv-perfile" value="50" min="1" max="500" style="width:70px;padding:5px 8px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur);color:var(--tx)">'
     +'<span id="csv-split-info" style="font-size:11px;color:var(--tx3)"></span>'
     +'</div>'
+    // 12 Nov (operator, migrasi platform broadcast): 3 pilihan format. Lama = name|e-mail|phone_number|1..N dipecah per N;
+    // Baru = phone_number di kolom A + 1 kolom per variabel template (header deskriptif), 1 file tanpa split;
+    // Keduanya = download dua-duanya (masa transisi, operasional nggak boleh kehambat).
+    +'<div id="csv-fmt-box" style="display:flex;align-items:center;gap:14px;margin-bottom:10px;flex-wrap:wrap;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;font-size:12px">'
+    +'<strong>Format:</strong>'
+    +'<label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="radio" name="csv-fmt" value="lama" style="width:auto;margin:0;padding:0"> Lama</label>'
+    +'<label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="radio" name="csv-fmt" value="baru" style="width:auto;margin:0;padding:0"> Baru</label>'
+    +'<label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;margin:0"><input type="radio" name="csv-fmt" value="keduanya" style="width:auto;margin:0;padding:0"> Keduanya</label>'
+    +'<span id="csv-fmt-info" style="font-size:11px;color:var(--tx3)"></span>'
+    +'</div>'
     +'<div style="margin-bottom:12px"><strong style="font-size:12px">Preview (2 contoh):</strong><div style="margin-top:8px">'+(sample||'<span style="color:var(--tx3)">Tidak ada data</span>')+'</div></div>'
-    +'<div style="background:var(--pril);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;font-size:12px;color:var(--prid)">Format CSV: name, email, phone number, {{1}}, {{2}}, ... — UTF-8 BOM untuk Excel</div>';
+    +'<div id="csv-fmt-desc" style="background:var(--pril);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;font-size:12px;color:var(--prid)"></div>';
 
   // estimasi jumlah file live (pas per-file diubah)
   function updateSplitInfo(){
@@ -10843,6 +10887,45 @@ function openCsvModal(){
   }
   updateSplitInfo();
   var _pf=document.getElementById('csv-perfile');if(_pf)_pf.addEventListener('input',updateSplitInfo);
+
+  // 12 Nov: pilihan format (ingat pilihan terakhir per-browser; default Lama = perilaku lama tidak berubah).
+  var CSV_FMT_KEY='klopos_csv_format_v1';
+  function getCsvFmt(){
+    var el=document.querySelector('input[name="csv-fmt"]:checked');
+    return el?el.value:'lama';
+  }
+  function applyCsvFmtUi(){
+    var f=getCsvFmt();
+    var hdrNew=csvNewHeaders(csvNewCols(tpl.variableMap||[])).join(', ');
+    var perFileBox=document.getElementById('csv-perfile');
+    var splitInfo=document.getElementById('csv-split-info');
+    var useSplit=(f!=='baru');
+    if(perFileBox){perFileBox.disabled=!useSplit;perFileBox.style.opacity=useSplit?'1':'0.4';}
+    if(splitInfo)splitInfo.style.display=useSplit?'':'none';
+    var info=document.getElementById('csv-fmt-info');
+    if(info)info.textContent=(f==='lama')?'→ file per '+(parseInt((perFileBox||{}).value)||50)+' nomor'
+      :(f==='baru')?'→ 1 file, tanpa split':'→ file Lama (split) + 1 file Baru';
+    var desc=document.getElementById('csv-fmt-desc');
+    var lamaTxt='<strong>Lama:</strong> name, e-mail, phone_number, 1, 2, … (angka = urutan variabel template)';
+    var baruTxt='<strong>Baru:</strong> phone_number, '+hdrNew+' (1 file, tanpa split; kolom B selalu nama_outlet)';
+    if(desc)desc.innerHTML=((f==='lama')?lamaTxt:(f==='baru')?baruTxt:(lamaTxt+'<br>'+baruTxt))+' — UTF-8 BOM untuk Excel';
+    var b=document.getElementById('csv-download-btn');
+    if(b&&!b.disabled){b.textContent=(f==='lama')?'⬇ Download CSV':(f==='baru')?'⬇ Download CSV (Baru)':'⬇ Download CSV (Lama + Baru)';}
+  }
+  (function(){
+    var saved='lama';
+    try{var v=localStorage.getItem(CSV_FMT_KEY);if(v==='baru'||v==='keduanya'||v==='lama')saved=v;}catch(e){}
+    var radios=document.querySelectorAll('input[name="csv-fmt"]');
+    for(var i=0;i<radios.length;i++){
+      if(radios[i].value===saved)radios[i].checked=true;
+      radios[i].addEventListener('change',function(){
+        try{localStorage.setItem(CSV_FMT_KEY,getCsvFmt());}catch(e){}
+        applyCsvFmtUi();
+      });
+    }
+    if(_pf)_pf.addEventListener('input',applyCsvFmtUi);
+    applyCsvFmtUi();
+  })();
 
   // CLM-13 v56b: cek server-side (checkBlasted) SEBELUM generate CSV -- mutual-backup buat kasus
   // jarang (2 agen/leader nembak nomor sama tanpa sadar), BUKAN pengganti proteksi BROADCASTLOG
@@ -10868,7 +10951,7 @@ function openCsvModal(){
       checkPromise.catch(function(){}); // race udah bisa dimenangin timeout duluan -- redam unhandled-rejection kalau checkPromise nolak belakangan
       var timeoutPromise=new Promise(function(res){setTimeout(function(){res(timedOut);},8000);});
       Promise.race([checkPromise,timeoutPromise]).then(function(res){
-        _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;
+        _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;applyCsvFmtUi();
         if(res===timedOut){
           toast('⚠ Cek duplikat blast timeout (server lambat) — lanjut download tanpa cek',3500);
           doDownload();
@@ -10881,7 +10964,7 @@ function openCsvModal(){
         }
         doDownload();
       }).catch(function(){
-        _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;
+        _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;applyCsvFmtUi();
         doDownload(); // fail-open
       });
     }
@@ -10925,23 +11008,66 @@ function openCsvModal(){
     });
 
     // auto-split: tiap file = maks (perFile) baris, DIKURANGI slot test (test masuk tiap file).
-    var perFile=parseInt((document.getElementById('csv-perfile')||{}).value)||50;
-    if(perFile<1)perFile=50;
-    var realPerFile=Math.max(1,perFile-testPhones.length);
-    var totalFiles=realRows.length?Math.ceil(realRows.length/realPerFile):(testPhones.length?1:0);
-    if(!totalFiles){toast('Nggak ada baris buat di-download');return;}
-
+    // 12 Nov: format dipilih di modal (lama/baru/keduanya). Semua file dikumpulin dulu di `files`, baru
+    // di-download berurutan -- toast + catat batch tetap SEKALI (fileCount = jumlah file yg beneran didownload).
+    var fmt=getCsvFmt();
     var dateStr=new Date().toISOString().slice(0,10);
+    var files=[];
+    if(fmt==='lama'||fmt==='keduanya'){
+      var perFile=parseInt((document.getElementById('csv-perfile')||{}).value)||50;
+      if(perFile<1)perFile=50;
+      var realPerFile=Math.max(1,perFile-testPhones.length);
+      var totalFilesLama=realRows.length?Math.ceil(realRows.length/realPerFile):(testPhones.length?1:0);
+      for(var fi=0;fi<totalFilesLama;fi++){
+        var chunk=realRows.slice(fi*realPerFile,(fi+1)*realPerFile);
+        files.push({name:'waba_'+tpl.name+'_'+dateStr+(totalFilesLama>1?('_b'+(fi+1)):'')+'.csv',content:[headerLine].concat(testRows).concat(chunk).join('\n')});
+      }
+    }
+    if(fmt==='baru'||fmt==='keduanya'){
+      // FORMAT BARU: phone_number WAJIB kolom A; B-dst = 1 kolom per variabel template (header = csvNewHeaders).
+      // Nilai variabel IDENTIK dgn format Lama (isian Manual = teks konstan apa adanya). Tanpa split.
+      var colsNew=csvNewCols(tpl.variableMap||[]);
+      var hdrNew=['phone_number'].concat(csvNewHeaders(colsNew)).map(cleanCsvField).join(',');
+      var testRowsNew=testPhones.map(function(p){
+        var tv=colsNew.map(function(vm){
+          var val='';
+          if(vm.field==='custom')val=vm.label;
+          else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(meTest);
+          else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(meTest);
+          else if(vm.field==='assignedAgent')val=meTest;
+          else val='[TEST]';
+          return cleanCsvField(val);
+        });
+        return [cleanCsvField(p)].concat(tv).join(',');
+      });
+      var realRowsNew=filteredRows.map(function(row){
+        var rec=row.record;
+        var vars=colsNew.map(function(vm){
+          var val='';
+          if(vm.field==='custom')val=vm.label;
+          else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(rec.assignedAgent);
+          else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(rec.assignedAgent);
+          else val=fmtTplVal(rec[vm.field]);
+          return cleanCsvField(val);
+        });
+        return [cleanCsvField(row.phone)].concat(vars).join(',');
+      });
+      if(realRowsNew.length||testRowsNew.length){
+        files.push({name:'waba_'+tpl.name+'_'+dateStr+'_baru.csv',content:[hdrNew].concat(testRowsNew).concat(realRowsNew).join('\n')});
+      }
+    }
+    var totalFiles=files.length;
+    if(!totalFiles){toast('Nggak ada baris buat di-download');return;}
     var fileIdx=0;
     // download berurutan (delay kecil biar browser nggak blok multi-download; 1x konfirmasi "izinkan banyak unduhan" wajar).
     function dlNext(){
       if(fileIdx>=totalFiles){
-        toast(totalFiles+' file didownload · '+realRows.length+' nomor'+(testPhones.length?' + '+testPhones.length+' test/file':''),5000);
+        toast(totalFiles+' file didownload ('+(fmt==='lama'?'format Lama':fmt==='baru'?'format Baru':'Lama + Baru')+') · '+realRows.length+' nomor'+(testPhones.length?' + '+testPhones.length+' test/file':''),5000);
         // CLM-13 v56: catat batch (metadata) ke GAS -- pengganti tab sheet, kelacak lintas-leader.
         // Cuma leader (endpoint tolak agen). Label default editable nanti di panel batch.
         if(Auth.isSuperior()&&realRows.length){
           var _scope=blastExpMonthFilter.length?blastExpMonthFilter.join('/'):(syncMonthFilter||'');
-          var _lbl=(tpl.name||'blast')+'_'+dateStr+(_scope?(' ['+_scope+']'):'');
+          var _lbl=(tpl.name||'blast')+'_'+dateStr+(_scope?(' ['+_scope+']'):'')+(fmt==='lama'?'':(fmt==='baru'?' (Baru)':' (Lama+Baru)'));
           // v56b: kirim juga nomor yg beneran ke-generate di batch ini -- GAS nyatet ke tab
           // BLASTED_NUMBERS (dalam lock yang sama kayak metadata), dipake checkBlasted berikutnya.
           _gasPost({action:'saveBlastBatch',batch:{label:_lbl,template:tpl.name||'',monthScope:_scope,count:realRows.length,fileCount:totalFiles},numbers:candidatePhones})
@@ -10949,10 +11075,8 @@ function openCsvModal(){
         }
         return;
       }
-      var chunk=realRows.slice(fileIdx*realPerFile,(fileIdx+1)*realPerFile);
-      var lines=[headerLine].concat(testRows).concat(chunk);
-      var suffix=totalFiles>1?('_b'+(fileIdx+1)):'';
-      downloadCSV(lines.join('\n'),'waba_'+tpl.name+'_'+dateStr+suffix+'.csv');
+      var f=files[fileIdx];
+      downloadCSV(f.content,f.name);
       fileIdx++;
       setTimeout(dlNext,400);
     }
