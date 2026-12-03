@@ -4753,6 +4753,18 @@ function blastBadge(s){
   return'<span class="badge badge-yel">Pending</span>';
 }
 
+// F2b (2 Des): kolom Termin/Potensi/Paket Aktif di tabel Master & My Worksheet. Hanya tampilan; nilai dari r.termin, r.hwcz, r.packageTier yang sudah ada.
+function terminBadge(t){
+  var v=String(t==null?'':t).trim();
+  if(!v)return'—';
+  var cls=v==='Bulanan'?'badge-org':(v==='Tahunan'?'badge-blu':'badge-gray');
+  return'<span class="badge '+cls+'">'+engEsc(v)+'</span>';
+}
+function plainTextOrDash_(t){
+  var v=String(t==null?'':t).trim();
+  return v?engEsc(v):'—';
+}
+
 function waIcon(status){
   if(status==='active')return'<span class="wa-active" title="WA Aktif">✓ WA</span>';
   if(status==='inactive')return'<span class="wa-inactive" title="WA Tidak Aktif">✗ WA</span>';
@@ -7042,7 +7054,7 @@ function masterRows(d){
   masterCountText='Menampilkan '+filtered.length+' dari '+d.records.length+' data';
   var cnt=document.getElementById('master-count');
   if(cnt)cnt.textContent=masterCountText;
-  if(!filtered.length)return'<tr><td colspan="10" class="empty">Tidak ada data yang cocok</td></tr>';
+  if(!filtered.length)return'<tr><td colspan="13" class="empty">Tidak ada data yang cocok</td></tr>';
   var totalPages=Math.max(1,Math.ceil(filtered.length/PAGE_SIZE));
   mPage=Math.min(mPage,totalPages-1);
   var paged=filtered.slice(mPage*PAGE_SIZE,(mPage+1)*PAGE_SIZE);
@@ -7056,6 +7068,9 @@ function masterRows(d){
       +'<td style="font-size:12px">'+dispId+'</td>'
       +'<td>'+r.outletName+(isGC?'<br>'+gcWatchlistBadge(r.phone):'')
         +(r.bulan?'<br><span style="font-size:10px;color:var(--tx3)">['+r.bulan+']</span>':'')+'</td>'
+      +'<td>'+terminBadge(r.termin)+'</td>'
+      +'<td>'+plainTextOrDash_(r.hwcz)+'</td>'
+      +'<td>'+plainTextOrDash_(r.packageTier)+'</td>'
       +'<td>'+fmtDate(r.expiryDate)+'</td>'
       +'<td>'+phoneDisp+(isDummy?'<br><span class="dummy-flag">🚫 Dummy</span>':'')+'</td>'
       +'<td>'+(r.assignedAgent||'<span class="badge badge-yel">Unassigned</span>')+'</td>'
@@ -7068,7 +7083,7 @@ function masterRows(d){
       +'<button class="action-btn ab-edit" data-act="assign" data-id="'+r.id+'">Assign</button>'
       +(isGC?'':'<button class="action-btn ab-wl" data-act="gc" data-id="'+r.id+'">GC</button>')
       +'</div></td></tr>';
-  }).join('')+pagerRow(10,mPage,totalPages,filtered.length,'master-prev-btn','master-next-btn');
+  }).join('')+pagerRow(13,mPage,totalPages,filtered.length,'master-prev-btn','master-next-btn');
 }
 
 function renderMaster(){
@@ -7140,7 +7155,7 @@ function renderMaster(){
     +'<span id="master-count" style="font-size:12px;color:var(--tx3);white-space:nowrap;align-self:center">'+masterCountText+'</span>'
     +'</div>'
     +'<div class="card" style="padding:0;margin-top:8px"><div class="tbl-wrap sticky-wrap"><table>'
-    +'<thead><tr><th>ID</th><th>Nama Outlet</th><th>Expired</th><th>Nomor HP</th><th>Agen</th><th>Lifecycle</th><th>Blast</th><th>Respon</th><th>Pembayaran</th><th>Aksi</th></tr></thead>'
+    +'<thead><tr><th>ID</th><th>Nama Outlet</th><th>Termin</th><th>Potensi</th><th>Paket Aktif</th><th>Expired</th><th>Nomor HP</th><th>Agen</th><th>Lifecycle</th><th>Blast</th><th>Respon</th><th>Pembayaran</th><th>Aksi</th></tr></thead>'
     +'<tbody id="master-tbody">'+masterRowsHtml+'</tbody></table></div></div>';
 }
 
@@ -7211,7 +7226,7 @@ function wsRows(d,me,isSup){
   wsCountText='Menampilkan '+recs.length+' dari '+wsBasePool(d,me,isSup).length+' data';
   var cnt=document.getElementById('ws-count');
   if(cnt)cnt.textContent=wsCountText;
-  if(!recs.length)return'<tr><td colspan="12" class="empty">Tidak ada data</td></tr>';
+  if(!recs.length)return'<tr><td colspan="15" class="empty">Tidak ada data</td></tr>';
   // 19 Agu (request operator): sort by Exp (Historical) default -- itu yg jadi acuan workorder agen,
   // bukan urutan sync/insert. 7 Okt: digeneralisir, leader/agen sekarang bisa klik header kolom lain
   // (ID/Nama Outlet/Expired Latest/Agen) jg -- wsSortCol nentuin kolom mana, kosong tetap SELALU ke
@@ -7253,6 +7268,9 @@ function wsRows(d,me,isSup){
       +'<td><input type="checkbox" class="ws-chk" data-id="'+r.id+'" '+chk+'></td>'
       +'<td>'+r.id+'</td>'
       +'<td>'+r.outletName+(isGC?'<br>'+gcWatchlistBadge(r.phone):'')+'</td>'
+      +'<td>'+terminBadge(r.termin)+'</td>'
+      +'<td>'+plainTextOrDash_(r.hwcz)+'</td>'
+      +'<td>'+plainTextOrDash_(r.packageTier)+'</td>'
       +'<td>'+fmtDate(r.expiredDateHistorical)+extendedNote+'</td>'
       +'<td>'+fmtDate(r.expiryDate)+'</td>'
       +'<td>'+phoneDisp+(isDummy?'<br><span class="dummy-flag">🚫 Dummy</span>':'')+'</td>'
@@ -7267,7 +7285,7 @@ function wsRows(d,me,isSup){
       +'<button class="action-btn ab-edit" data-act="resp" data-id="'+r.id+'">Respon</button>'
       +(isGC?'':'<button class="action-btn ab-wl" data-act="gc" data-id="'+r.id+'">GC</button>')
       +'</div></td></tr>';
-  }).join('')+pagerRow(12,wsPage,totalPages,recs.length,'ws-prev-btn','ws-next-btn');
+  }).join('')+pagerRow(15,wsPage,totalPages,recs.length,'ws-prev-btn','ws-next-btn');
 }
 
 // 7 Okt: header tabel My Worksheet, kolom yang masuk akal diurutin (ID/Nama Outlet/2 kolom
@@ -7280,7 +7298,7 @@ function wsHeaderHtml(){
     return'<th class="ws-th-sort" data-sort="'+col+'" style="cursor:pointer;user-select:none" title="Urutkan '+label+'">'+label+arrow+'</th>';
   }
   return'<tr><th><input type="checkbox" id="ws-chk-all"></th>'
-    +th('ID','id')+th('Nama Outlet','outletName')+th('Exp (Historical)','expHist')+th('Expired (Latest)','expLatest')
+    +th('ID','id')+th('Nama Outlet','outletName')+'<th>Termin</th><th>Potensi</th><th>Paket Aktif</th>'+th('Exp (Historical)','expHist')+th('Expired (Latest)','expLatest')
     +'<th>HP Utama</th><th>HP Update</th>'+th('Agen','agen')
     +'<th>Blast</th><th>Respon</th><th>WA</th><th>Aksi</th></tr>';
 }
