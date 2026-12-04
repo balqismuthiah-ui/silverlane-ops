@@ -1035,6 +1035,7 @@ function invMatchAgentName(row,agents){
   if(nameKey){
     for(var j=0;j<agents.length;j++){
       var firstTok=normLocalPart(agents[j].email).split('.')[0];
+      if(firstTok==='fira'){if(nameKey.split(/[^a-z]+/).indexOf(firstTok)>=0)return agents[j].name;continue;} // 3 Des: potongan pendek wajib kata utuh ('safira' bukan Fira)
       if(firstTok&&nameKey.indexOf(firstTok)>=0)return agents[j].name;
     }
   }
@@ -1328,7 +1329,7 @@ function matchAgentFuzzy(creatorName,agents){
   var candidates=[]; // {name,dist} tiap agen yg dalam threshold (bukan cuma bestDist tunggal)
   agents.forEach(function(ag){
     var agToken=normLocalPart(ag.email).split('.')[0];
-    if(!agToken)return;
+    if(!agToken||agToken==='fira')return; // 3 Des: 'fira' hanya lewat kata utuh di atas (tanpa toleransi 1 huruf)
     var bestForAgent=99;
     tokens.forEach(function(tok){
       var dist=levenshtein(tok,agToken);
@@ -3094,7 +3095,7 @@ var AgentsConfig={
     {id:'a5',name:'Novianty',email:'novianty.novianty@majoo.com',initials:'NV',displayName:'Novianty',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
     {id:'a6',name:'Sarah',email:'sarah.elizabeth@majoo.com',initials:'SE',displayName:'Sarah',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
     {id:'a7',name:'Sunarti',email:'sunarti.sunarti@majoo.com',initials:'SN',displayName:'Sunarti',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
-    {id:'a8',name:'Shevtya',email:'shevtya.rahma@majoo.com',initials:'SR',displayName:'Shevtya',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
+    {id:'a8',name:'Shevtya',email:'shevtya.rahma@majoo.com',initials:'SR',displayName:'Shevtya',role:'agent',status:'inactive',keluar3des:1,nip:'',joinDate:'',resignDate:''},
     {id:'a9',name:'Sekar',email:'sekar@majoo.id',initials:'SK',displayName:'Sekar',role:'leader',status:'active',nip:'',joinDate:'',resignDate:''},
     {id:'a10',name:'Muthia',email:'balqis.muthiah@majoo.id',initials:'BM',displayName:'Muthia',role:'leader',status:'active',nip:'',joinDate:'',resignDate:''},
     {id:'a11',name:'Ryan',email:'ryanza.rudiananda@majoo.id',initials:'RR',displayName:'Ryan',role:'leader',status:'active',nip:'',joinDate:'',resignDate:''},
@@ -3104,7 +3105,9 @@ var AgentsConfig={
     {id:'a12',name:'Zharifah',email:'zharifah.bayti@majoo.com',initials:'ZB',displayName:'Zharifah Bayti',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
     // 19 Okt: Yulita agen baru (cuma ada di allowlist server sebelumnya -> browser dgn roster tanpa dia, begitu menyimpan,
     // bisa menghapusnya dari allowlist). Inisial YN dan nama tampilan 'Yulita' = konfirmasi Muthia (22 Okt).
-    {id:'a13',name:'Yulita',email:'yulita.putri9886@majoo.com',initials:'YN',displayName:'Yulita',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''}
+    {id:'a13',name:'Yulita',email:'yulita.putri9886@majoo.com',initials:'YN',displayName:'Yulita',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
+    // 3 Des: Fira agen baru (join 1 Des); dihitung dalam pembagi target/Rapor Des, inisial FE (putusan Muthia).
+    {id:'a14',name:'Fira',email:'fira.endrika10117@majoo.com',initials:'FE',displayName:'Fira',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''}
   ],
   // 19 Okt (insiden OTP): roster di localStorage per-browser TIDAK ikut migrasi domain 10 Sep. Browser leader dgn roster lama
   // (agen masih @majoo.id) yang menyimpan perubahan APA PUN menyinkron email lama ke allowlist server (guard server cuma
@@ -3113,8 +3116,8 @@ var AgentsConfig={
   // kalau belum ada di roster browser itu.
   EMAIL_FIX:{Erizka:'erizka.dewanty@majoo.com',Elly:'eliyawati.eli@majoo.com',Finne:'finne.fadhilla@majoo.com',Fauziyah:'fauziyah.nisa8086@majoo.com',
     Novianty:'novianty.novianty@majoo.com',Sarah:'sarah.elizabeth@majoo.com',Sunarti:'sunarti.sunarti@majoo.com',Shevtya:'shevtya.rahma@majoo.com',
-    Zharifah:'zharifah.bayti@majoo.com',Yulita:'yulita.putri9886@majoo.com'},
-  ENSURE:['Zharifah','Yulita'],
+    Zharifah:'zharifah.bayti@majoo.com',Yulita:'yulita.putri9886@majoo.com',Fira:'fira.endrika10117@majoo.com'},
+  ENSURE:['Zharifah','Yulita','Fira'],
   _migrate:function(d){
     var self=this,changed=false;
     d.forEach(function(a){
@@ -3126,6 +3129,14 @@ var AgentsConfig={
       if(has)return;
       var def=self.DEFS.filter(function(x){return x.name===n;})[0];
       if(def){d.push(JSON.parse(JSON.stringify(def)));changed=true;}
+    });
+    // 3 Des (putusan Muthia): Shevtya keluar dari pool agen. Status nonaktif tidak sampai ke browser lain (roster per browser), jadi diterapkan
+    // SEKALI per entri (penanda keluar3des disimpan di entri), tanpa save() = tanpa sinkron. Pengaktifan kembali oleh leader sesudahnya tidak ditimpa.
+    // Entri, kasus, dan riwayatnya tidak dihapus.
+    d.forEach(function(a){
+      if(a.keluar3des||a.role==='leader')return;
+      if(a.name!=='Shevtya'&&String(a.email||'').trim().toLowerCase()!==self.EMAIL_FIX.Shevtya)return;
+      a.status='inactive';a.keluar3des=1;changed=true;
     });
     return changed;
   },
@@ -3180,6 +3191,9 @@ function refreshUserLists(){
   SUPERIOR.length=0;Array.prototype.push.apply(SUPERIOR,activeLeaders);
   ALL_USERS.length=0;Array.prototype.push.apply(ALL_USERS,AGENTS.concat(SUPERIOR));
 }
+// 3 Des (putusan Muthia): agen nonaktif tidak punya baris, ranking, atau bagian pembagi/target, tetapi penjualannya tetap bagian TOTAL TIM.
+// S7: tiap nama sekali, dan nama yang juga aktif dibuang (entri ganda tidak boleh menggandakan total).
+function departedAgents_(){var lihat={};return AgentsConfig.getAll().filter(function(a){return a.role==='agent'&&a.status==='inactive';}).map(function(a){return a.name;}).filter(function(n){if(lihat[n]||AGENTS.indexOf(n)>=0)return false;lihat[n]=1;return true;});}
 
 // CLM-07: sync roster AgentsConfig -> allowlist server (GAS) tiap kali berubah, biar validasi
 // token/revoke-seketika di GAS SELALU pakai data terbaru (bukan snapshot basi dari login terakhir).
@@ -5034,13 +5048,22 @@ function computePerfTable_(period,recs,ctx){
     sum.ren+=row.renewalRev;sum.ups+=row.upsellRev;sum.mrr+=row.mrrRevSum;
     return row;
   });
+  // 3 Des: total tim (porsi, NPS, paid CX) tetap memuat agen nonaktif walau tanpa baris.
+  var npsKeluar=0,paidKeluar=0;
+  departedAgents_().forEach(function(ag){
+    sum.ren+=computeAgentMtdCompare('renewalsRaw',ag,period,null,null,null).cur.revenue||0;
+    sum.ups+=computeUpsellRevenuePersonal(period,ag).actual||0;
+    try{sum.mrr+=computeMyJourneyPersonal(ag,'month',{monthKey:period},claimYearOf_(period),terminMap,recsByOutlet).renewal.mrrRevSum||0;}catch(e){}
+    npsKeluar+=recs.reduce(function(a,r){return a+npsApprovedCountInMonth(r,ag,claimMonth);},0)+engNpsApprovedInMonth_(ag,claimMonth);
+    paidKeluar+=computeRenewalPaidCxCount_(period,ag);
+  });
   rows.forEach(function(r){
     r.renewalShare=sum.ren?Math.round(r.renewalRev/sum.ren*100):0;
     r.upsellShare=sum.ups?Math.round(r.upsellRev/sum.ups*100):0;
     r.mrrShare=sum.mrr?Math.round(r.mrrRevSum/sum.mrr*100):0;
   });
   var natConv=computeMovingConversion(convBaseFilter(cohortRecs,'Hot'),period);
-  var npsTeam=rows.reduce(function(a,r){return a+r.nps;},0),paidTeam=rows.reduce(function(a,r){return a+r.paidCx;},0);
+  var npsTeam=rows.reduce(function(a,r){return a+r.nps;},npsKeluar),paidTeam=rows.reduce(function(a,r){return a+r.paidCx;},paidKeluar);
   var mrrT=perfFindTeamTarget_(period,'mrr_per_paket');
   var mrrInfo=null;
   if(mrrT){
@@ -5787,7 +5810,7 @@ function renderOverview(){
   // CX" di sini (ikut ngitung CC/TC/Self Onboard/Sales non-CX juga, bukan cuma tim CX). Fix: SUM
   // per-agen (konsisten sama konvensi "team = jumlah per-agen" yang udah dipake di tempat lain kayak
   // Review Maps/Apps), BUKAN panggil sekali dengan agentName=null.
-  var renewalPaidCxMonth=AGENTS.reduce(function(s,ag){return s+computeRenewalPaidCxCount_(currentMonthKey,ag);},0);
+  var renewalPaidCxMonth=AGENTS.concat(departedAgents_()).reduce(function(s,ag){return s+computeRenewalPaidCxCount_(currentMonthKey,ag);},0);
   var npsVsPaidCxPct=renewalPaidCxMonth?Math.round(npsAch/renewalPaidCxMonth*100):0;
   function fmtRp(n){
     if(n>=1000000000)return'Rp '+(n/1000000000).toFixed(1).replace('.',',')+'M';
@@ -6590,6 +6613,15 @@ function renderOverview(){
           +potentialCell
           +'</tr>';
       }).join('');
+      // 3 Des: agen nonaktif tidak berbaris, tetapi tetap masuk baris Total.
+      departedAgents_().forEach(function(ag){
+        var c=computeAgentMtdCompare(fieldArr,ag,currentMonthKey,dvPrevMonthKey,mtdDayCap,dvPrevCache);
+        var live=computeAgentMtdCompare(fieldArr,ag,currentMonthKey,dvPrevMonthKey,null,dvPrevCache);
+        totals.prevRev+=c.prev.revenue;totals.curRev+=c.cur.revenue;
+        totals.prevCnt+=c.prev.count;totals.curCnt+=c.cur.count;
+        totals.liveRev+=live.cur.revenue;totals.liveCnt+=live.cur.count;
+        totals.potential+=computeAgentInvoicePotential(ag)[potentialKey];
+      });
       var totalRevGrowth=totals.prevRev?Math.round((totals.curRev-totals.prevRev)/totals.prevRev*100):null;
       var totalCntGrowth=totals.prevCnt?Math.round((totals.curCnt-totals.prevCnt)/totals.prevCnt*100):null;
       // 19 Agu: ARPU Total = revenue total / deal-count total (bukan rata2 ARPU per-agen -- itu
@@ -6893,7 +6925,7 @@ function renderTargetsManage(){
       var unitP=computeTargetActual(t,recs,AGENTS[0]).unit;
       targetDisp='default '+fmtMetricVal(t.targetValue,unitP);
       var isNonAdditive=unitP==='%'||NON_ADDITIVE_METRICS.indexOf(t.metricKey)>=0;
-      var totalActual=AGENTS.reduce(function(s,ag){return s+computeTargetActual(t,recs,ag).actual;},0);
+      var totalActual=AGENTS.concat(departedAgents_()).reduce(function(s,ag){return s+computeTargetActual(t,recs,ag).actual;},0);
       actualDisp=isNonAdditive?'rata2 tim':(fmtMetricVal(totalActual,unitP)+' (total tim)');
     }else if(t.metricKey==='review_maps'||t.metricKey==='review_playstore'||t.metricKey==='review_nps'){
       // 26 Sep (request operator): t.targetValue tersimpan SEKARANG per-agen -- kolom Target di sini
@@ -8806,12 +8838,16 @@ function myJourneyLeaderboardHtml(granularity,periodSel,year,terminMap,recsByOut
   // Ringkasan Total+Average SEMUA agen (operator: "paling atas"), TETAP flat per-agen di bawahnya
   // (bukan digrup per tim CLM/CC/TC -- dikonfirmasi operator).
   var n=rows.length;
-  var sumCombined=rows.reduce(function(s,p){return s+p.totalRevenueCombined;},0);
-  var sumRenewal=rows.reduce(function(s,p){return s+p.renewal.totalRevenue;},0);
-  var sumUpsell=rows.reduce(function(s,p){return s+p.upsell.totalRevenue;},0);
+  // 3 Des: agen yang keluar tidak diranking dan tidak ikut rata-rata, tetapi penjualannya masuk kartu total tim.
+  var terhitung={};agents.forEach(function(a){terhitung[a.name]=1;}); // S7: tiap nama sekali
+  var semua=rows.concat(AgentsConfig.getAll().filter(function(a){if(a.role!=='agent'||!isMyJourneyExcluded(a)||terhitung[a.name])return false;terhitung[a.name]=1;return true;}).map(function(a){return computeMyJourneyPersonal(a.name,granularity,periodSel,year,terminMap,recsByOutletId);}));
+  var sumAktif=rows.reduce(function(s,p){return s+p.totalRevenueCombined;},0);
+  var sumCombined=semua.reduce(function(s,p){return s+p.totalRevenueCombined;},0);
+  var sumRenewal=semua.reduce(function(s,p){return s+p.renewal.totalRevenue;},0);
+  var sumUpsell=semua.reduce(function(s,p){return s+p.upsell.totalRevenue;},0);
   var summaryHtml='<div class="grid4" style="margin-bottom:14px">'
     +myJourneyMetricCard('Total Revenue Tim (Gabungan)',fmtRpShort(sumCombined))
-    +myJourneyMetricCard('Rata-rata / Agen',fmtRpShort(n?Math.round(sumCombined/n):0))
+    +myJourneyMetricCard('Rata-rata / Agen',fmtRpShort(n?Math.round(sumAktif/n):0))
     +myJourneyMetricCard('Total Revenue Renewal',fmtRpShort(sumRenewal))
     +myJourneyMetricCard('Total Revenue Upsell',fmtRpShort(sumUpsell))
     +'</div>';
