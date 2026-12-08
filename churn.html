@@ -2553,10 +2553,20 @@ function upsellIsPending(r){
   // pas hardware ditambah kalau nggak difix.
   return UPSELL_PLATFORMS.some(function(p){return u[p.key]&&u[p.key].status==='pending';});
 }
-// Kunci edit non-Sekar begitu status platform itu udah diputuskan (Approved/Rejected) — per baris, independen dari platform lain
+// Kunci edit non-Sekar begitu status platform itu udah divalidasi (Approved) — per baris, independen dari platform lain.
+// F3 (2 Des, putusan operator): Rejected TIDAK lagi dikunci untuk agen (boleh revisi jumlah/evidence lalu kirim ulang -> pending, lihat saveResp PASS 2).
+// Status selain pending/rejected (approved atau nilai tak dikenal) tetap terkunci (fail-closed).
 function upsellLocked(line,isSup){
-  return!!(line&&line.status!=='pending'&&!isSup);
+  return!!(line&&line.status!=='pending'&&line.status!=='rejected'&&!isSup);
 }
+// F3b (2 Des): agen yang menyimpan modal TANPA mengubah klaim Rejected (jumlah dan evidence sama dengan tersimpan) tidak boleh dikenai validasi/mutasi atas baris itu
+// (evidence lama bisa kosong): PASS 1 dan PASS 2 melewatinya. Hanya baris Rejected oleh non-leader; pending dan approved tidak berubah.
+function upsellAgentUnchangedRejected_(existing,isSup,countVal,evidVal){
+  return!!(!isSup&&existing&&existing.status==='rejected'&&countVal===existing.count&&evidVal===upsellEvidNorm_(existing.evidence));
+}
+// F3c (2 Des): evidence tersimpan dibandingkan dengan nilai form: input type=text membuang CR/LF lalu saveResp memangkas spasi ujung; normalisasi yang sama dipakai pada sisi tersimpan
+// (non-leader) supaya simpan tanpa menyentuh klaim tidak terbaca 'berubah'. Nilai tersimpan TIDAK diubah kecuali agen memang mengirim ulang.
+function upsellEvidNorm_(v){return String(v==null?'':v).replace(/[\r\n]/g,'').trim();}
 function upsellAudit(line,me,action,from,to){
   line.audit=line.audit||[];
   line.audit.push({by:me,at:new Date().toISOString(),action:action,from:from,to:to});
@@ -2567,10 +2577,11 @@ function buildUpsellFieldset(p,line,isSup){
   var count=line?line.count:'';
   var evidence=line?line.evidence:'';
   var statusBadge=line?upsellLineBadge(line):'';
-  var meta=line?('<div style="font-size:11px;color:var(--tx3);margin:2px 0 6px">Diklaim oleh <strong>'+(line.submittedBy||'—')+'</strong> · '+fmtDate(line.submittedAt)
-      +(line.agentCredit&&line.agentCredit!==line.submittedBy?' · kredit ke <strong>'+line.agentCredit+'</strong>':'')+'</div>'):'';
+  var meta=line?('<div style="font-size:11px;color:var(--tx3);margin:2px 0 6px">Diklaim oleh <strong>'+engEsc(line.submittedBy||'—')+'</strong> · '+fmtDate(line.submittedAt)
+      +(line.agentCredit&&line.agentCredit!==line.submittedBy?' · kredit ke <strong>'+engEsc(line.agentCredit)+'</strong>':'')+'</div>'):'';
   var lockNote=locked?'<div style="font-size:11px;color:var(--tx3);font-style:italic;margin-bottom:4px">🔒 Sudah divalidasi — hanya Team Lead yang bisa ubah</div>':'';
-  var rejNote=(line&&line.status==='rejected'&&line.rejectReason)?'<div style="font-size:11px;color:var(--red);margin-bottom:4px">Alasan reject: '+line.rejectReason+'</div>':'';
+  if(!locked&&!isSup&&line&&line.status==='rejected')lockNote='<div style="font-size:11px;color:var(--red);font-style:italic;margin-bottom:4px">↩ Ditolak: silakan revisi jumlah atau evidence, lalu Simpan untuk dikirim ulang ke validasi</div>';
+  var rejNote=(line&&line.status==='rejected'&&line.rejectReason)?'<div style="font-size:11px;color:var(--red);margin-bottom:4px">Alasan reject: '+engEsc(line.rejectReason)+'</div>':'';
 
   // CLM-08 (4b): hardware = "nawarin user beli perangkat", bukan klaim rating -- label count/evidence
   // disesuaikan biar masuk akal, tapi struktur field (count+evidence+validasi+audit) tetap identik.
@@ -2582,10 +2593,10 @@ function buildUpsellFieldset(p,line,isSup){
     +'</div>'
     +meta+lockNote+rejNote
     +'<div style="display:flex;gap:8px;margin-bottom:6px">'
-    +'<div style="flex:1"><label style="font-size:11px">'+countLabel+'</label><input type="number" id="upsell-'+p.key+'-count" min="0" value="'+count+'" style="margin-bottom:0"'+(locked?' disabled':'')+'></div>'
+    +'<div style="flex:1"><label style="font-size:11px">'+countLabel+'</label><input type="number" id="upsell-'+p.key+'-count" min="0" value="'+engEsc(count)+'" style="margin-bottom:0"'+(locked?' disabled':'')+'></div>'
     +'</div>'
     +'<label style="font-size:11px">Evidence (link chat/review atau screenshot) — wajib kalau diisi</label>'
-    +'<input type="text" id="upsell-'+p.key+'-evidence" value="'+evidence+'" placeholder="'+evidPlaceholder+'"'+(locked?' disabled':'')+'>';
+    +'<input type="text" id="upsell-'+p.key+'-evidence" value="'+engEsc(evidence)+'" placeholder="'+evidPlaceholder+'"'+(locked?' disabled':'')+'>';
 
   if(isSup&&line){
     // Safety: kalau agentCredit (mis. data lama/anomali) di luar daftar AGENTS, tetap tampilkan sbg opsi biar select nggak diam-diam ganti ke opsi pertama
@@ -2593,7 +2604,7 @@ function buildUpsellFieldset(p,line,isSup){
     if(line.agentCredit&&creditOpts.indexOf(line.agentCredit)<0)creditOpts.push(line.agentCredit);
     html+='<label style="font-size:11px;font-weight:600;color:var(--tx2);margin-top:6px">Kredit ke Agen (koreksi jika salah)</label>'
       +'<select id="upsell-'+p.key+'-agent" style="margin-bottom:6px">'
-      +creditOpts.map(function(a){return'<option value="'+a+'"'+(line.agentCredit===a?' selected':'')+'>'+a+'</option>';}).join('')
+      +creditOpts.map(function(a){return'<option value="'+engEsc(a)+'"'+(line.agentCredit===a?' selected':'')+'>'+engEsc(a)+'</option>';}).join('')
       +'</select>'
       +'<label style="font-size:11px;font-weight:600;color:var(--tx2)">Status Validasi</label>'
       +'<select id="upsell-'+p.key+'-status">'
@@ -2603,13 +2614,13 @@ function buildUpsellFieldset(p,line,isSup){
       +'</select>'
       +'<div id="upsell-'+p.key+'-reason-wrap" style="display:'+(line.status==='rejected'?'':'none')+'">'
       +'<label style="font-size:11px">Alasan Reject (wajib kalau status Rejected)</label>'
-      +'<textarea id="upsell-'+p.key+'-reason" rows="2">'+(line.rejectReason||'')+'</textarea></div>';
+      +'<textarea id="upsell-'+p.key+'-reason" rows="2">'+engEsc(line.rejectReason||'')+'</textarea></div>';
   }
 
   if(line&&line.audit&&line.audit.length){
     html+='<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--bdr)">'
       +line.audit.slice(-4).reverse().map(function(a){
-        return'<div style="font-size:10px;color:var(--tx3)">'+fmtDate(a.at)+' · <strong>'+a.by+'</strong> · '+a.action+(a.to?': '+a.to:'')+'</div>';
+        return'<div style="font-size:10px;color:var(--tx3)">'+fmtDate(a.at)+' · <strong>'+engEsc(a.by)+'</strong> · '+engEsc(a.action)+(a.to?': '+engEsc(a.to):'')+'</div>';
       }).join('')
       +'</div>';
   }
@@ -7880,6 +7891,11 @@ function ratingNpsPageRows_(all,me,isSup){
   ratingNpsPage=Math.min(ratingNpsPage,totalPages-1);
   return{recs:recs,totalPages:totalPages,paged:recs.slice(ratingNpsPage*size,(ratingNpsPage+1)*size)};
 }
+// F3d (2 Des, putusan Muthia/operator): TAMPILAN saja. Klaim Pending yang masih punya Reject Reason = hasil kirim ulang agen sesudah Rejected: beri tanda dan tampilkan alasan lama.
+function rnRevisedNote_(x){
+  if(!x||x.status!=='Pending'||!x.rejectReason)return'';
+  return'<div style="font-size:11px;color:var(--tx3);margin-top:3px"><span class="badge badge-org" style="font-size:10px">↩ direvisi</span> Alasan reject sebelumnya: '+engEsc(x.rejectReason)+'</div>';
+}
 function ratingNpsRowsHtml(all,me,isSup){
   var pg=ratingNpsPageRows_(all,me,isSup);
   var recs=pg.recs;
@@ -7958,7 +7974,7 @@ function ratingNpsRowsHtml(all,me,isSup){
       +'<td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--tx2);user-select:all">'+x.recId+'</td>'
       +'<td>'+x.platformLabel+'</td>'
       +(isSup?'<td>'+(x.agentName||'<span style="color:var(--tx3)">—</span>')+'</td>':'')
-      +'<td>'+ratingNpsStatusBadge_(x.status)+'</td>'
+      +'<td>'+ratingNpsStatusBadge_(x.status)+rnRevisedNote_(x)+'</td>'
       +'<td style="text-align:center">'+countCell+'</td>'
       +'<td style="font-size:11px">'+ratingNpsApprovedByDisplay_(x)+'</td>'
       +'<td>'+monthCell+'</td>'
@@ -10662,9 +10678,10 @@ function saveResp(){
     var countVal=parseInt(countEl.value||0)||0;
     var evidVal=((document.getElementById('upsell-'+p.key+'-evidence')||{}).value||'').trim();
     if(!existing&&countVal<=0)return; // belum ada klaim & nggak diisi -> skip aman (AC-A3-2)
+    if(upsellAgentUnchangedRejected_(existing,isSup,countVal,evidVal))return; // F3b: Rejected tak diubah agen -> lewati
     if(!evidVal){upsellError='Evidence wajib untuk klaim '+p.label;return;} // AC-A4
     // 12 Okt: baru/berubah harus link (lihat evidenceLooksLikeLink_)
-    if(evidVal!==((existing&&existing.evidence)||'')&&!evidenceLooksLikeLink_(evidVal)){upsellError=p.label+': '+EVIDENCE_LINK_MSG;return;}
+    if(evidVal!==(isSup?((existing&&existing.evidence)||''):upsellEvidNorm_(existing&&existing.evidence))&&!evidenceLooksLikeLink_(evidVal)){upsellError=p.label+': '+EVIDENCE_LINK_MSG;return;}
     if(isSup){
       var statusEl=document.getElementById('upsell-'+p.key+'-status');
       var newStatus=statusEl?statusEl.value:(existing?existing.status:'pending');
@@ -10708,9 +10725,12 @@ function saveResp(){
       return;
     }
 
+    if(upsellAgentUnchangedRejected_(existing,isSup,countVal,evidVal))return; // F3b: Rejected tak diubah agen -> tanpa mutasi/audit/write
     var changed=false;
     if(countVal!==existing.count){upsellAudit(existing,me,'edit','count='+existing.count,'count='+countVal);existing.count=countVal;changed=true;}
-    if(evidVal!==existing.evidence){existing.evidence=evidVal;changed=true;}
+    if(evidVal!==(isSup?existing.evidence:upsellEvidNorm_(existing.evidence))){existing.evidence=evidVal;changed=true;}
+    // F3 (2 Des, putusan operator): agen merevisi klaim Rejected (jumlah ATAU evidence berubah) -> kembali pending untuk divalidasi ulang. Reject Reason lama TIDAK dikosongkan.
+    if(!isSup&&existing.status==='rejected'&&changed){upsellAudit(existing,me,'resubmit','rejected','pending');existing.status='pending';}
 
     if(isSup){
       var agentEl3=document.getElementById('upsell-'+p.key+'-agent');
