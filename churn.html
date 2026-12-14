@@ -309,6 +309,7 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
     <button class="ntab" data-tab="engagement">🗂️ Engagement</button>
     <button class="ntab" data-tab="invoice">🧾 Invoice Tracker</button>
     <button class="ntab" data-tab="invsummary">📆 Invoice Summary</button>
+    <button class="ntab" data-tab="pooltitipan">📄 Invoice Pool Leader</button>
     <button class="ntab" data-tab="targetsmanage">🎯 Kelola Target</button>
     <button class="ntab" data-tab="loginlog">🔐 Login Log</button>
     <button class="ntab" data-tab="myjourney">🚀 My Journey</button>
@@ -7045,6 +7046,112 @@ function loginLogSummaryHtml(){
     +'<thead><tr><th>Nama</th><th>Email</th><th>Total Login</th><th>Login Terakhir</th></tr></thead>'
     +'<tbody>'+rows+'</tbody></table></div></div>';
 }
+// ── 9 Des: INVOICE POOL LEADER -- daftar baca-saja (keputusan operator: pilihan C) ─────────────────────────
+// Sumber: baris 'Pool Leader' di tab 'Assign <Bln>27' (kolom 'Agen Invoice'), nama/paket/status dari data kasus bulan yang sama.
+// Disimpan hanya di memori; TIDAK menulis Store/server, tidak menyentuh respons/klaim/NPS/blast/CSV. Nomor HP dan email tidak diambil.
+var POOL_MONTHS_=['Jan27','Feb27','Mar27','Apr27','May27','Jun27','Jul27','Aug27','Sep27','Oct27','Nov27','Dec27'];
+var _pool={mon:'Jan27',agen:null,q:'',cache:{},loading:{},err:{},user:null};
+function poolBuildList_(assignRows,dataRows){
+  var byJoin={},nameByOutlet={},invByJoin={};
+  (dataRows||[]).forEach(function(r){
+    var oid=String(r['ID Outlet']!=null?r['ID Outlet']:'').trim();if(!oid)return;
+    var hs=toExcelSerial(r['Expired Date Historical']);
+    if(hs){
+      byJoin[oid+hs]=r;
+      // penanda yang sama dengan badge 'Invoice Terkirim' (hasInvoiceSent, nilai dibersihkan); baris ganda satu join code digabung
+      if(hasInvoiceSent(r)){var no=invoiceCellVal_(r['No Invoice']);if(!invByJoin[oid+hs]||(no&&!invByJoin[oid+hs]))invByJoin[oid+hs]=no;}
+    }
+    var nm=String(r['Nama Outlet']||'').trim();if(nm)nameByOutlet[oid]=nm;
+  });
+  var out=[],seen={};
+  (assignRows||[]).forEach(function(a){
+    var owner=a['Assign Manual']!==undefined?a['Assign Manual']:a['Assigned to'];
+    if(String(owner||'').trim().toLowerCase()!=='pool leader')return;
+    var jc=String(a['Join code']||'').trim();if(!jc||seen[jc])return;seen[jc]=1;
+    var d=byJoin[jc]||null;
+    var outletId=jc.length>5?jc.slice(0,-5):jc;
+    out.push({jc:jc,outletId:outletId,agen:_matchAgent(a['Agen Invoice'])||'',
+      nama:d?String(d['Nama Outlet']||'').trim():(nameByOutlet[outletId]||''),
+      paket:d?String(d['Jenis Paket (yang dibayar)']||'').trim():'',
+      expired:d?localDateStr(String(d['Expired Date Latest']||'').trim()):'',
+      bayar:d?String(d['Status Pembayaran']||'').trim():'',
+      invoice:Object.prototype.hasOwnProperty.call(invByJoin,jc),noInvoice:invByJoin[jc]||'',
+      adaData:!!d});
+  });
+  out.sort(function(x,y){return(x.expired||'9999').localeCompare(y.expired||'9999')||x.nama.localeCompare(y.nama)||x.jc.localeCompare(y.jc);});
+  return out;
+}
+// Sukses HANYA bila HTTP ok + JSON tanpa error + data array berisi. doGet bisa membalas 200 + {error}.
+function poolGet_(params){
+  var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+  var timer=ctrl?setTimeout(function(){ctrl.abort();},90000):null;
+  function stop(){if(timer)clearTimeout(timer);}
+  return fetch(GAS_URL+'?'+params+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now(),ctrl?{signal:ctrl.signal}:{})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(j){
+      stop();
+      if(j&&j.error==='unauthorized'){confirmUnauthorizedThenLogout();throw new Error('unauthorized');}
+      if(!j||j.error||!Array.isArray(j.data)||!j.data.length)throw new Error(j&&j.error?String(j.error).slice(0,60):'server membalas tanpa data');
+      return j.data;
+    },function(e){stop();throw e;});
+}
+function poolLoad_(mon){
+  if(_pool.loading[mon])return;
+  _pool.loading[mon]=true;delete _pool.err[mon];
+  function hanya(rows,key,val){var x=rows.filter(function(r){return r&&r[key]===val;});if(!x.length)throw new Error('server tidak mengembalikan '+val);return x;}
+  Promise.all([
+    poolGet_('action=assignments&month='+mon).then(function(rows){return hanya(rows,'__tab','Assign '+mon);}),
+    poolGet_('action=data&month='+mon).then(function(rows){return hanya(rows,'__bulan',mon);})
+  ]).then(function(res){_pool.cache[mon]={list:poolBuildList_(res[0],res[1]),at:Date.now()};})
+    .catch(function(e){_pool.err[mon]=(e&&e.name==='AbortError')?'terlalu lama (90 detik)':String((e&&e.message)||e);})
+    .then(function(){_pool.loading[mon]=false;if(currentTab==='pooltitipan')renderPoolTitipan();});
+}
+function poolFiltered_(list){
+  var me=Auth.getActive(),q=_pool.q.trim().toLowerCase();
+  return list.filter(function(x){
+    if(_pool.agen==='__me__'){if(x.agen!==me)return false;}
+    else if(_pool.agen&&x.agen!==_pool.agen)return false;
+    return !q||x.nama.toLowerCase().indexOf(q)>=0||x.outletId.indexOf(q)>=0;
+  });
+}
+function poolBodyHtml_(){
+  var mon=_pool.mon,c=_pool.cache[mon],err=_pool.err[mon];
+  var warn=err?'<div style="color:var(--red,#c62828);font-size:12px;margin:8px 0">⚠ Gagal memuat '+mon+': '+engEsc(err)+'. '+(c?'Yang tampil data muatan sebelumnya. ':'')+'Klik Muat ulang.</div>':'';
+  if(_pool.loading[mon])return'<div class="empty" style="padding:32px 20px">⏳ Memuat '+mon+'… bisa sampai satu menit.</div>';
+  if(!c)return warn||'<div class="empty" style="padding:32px 20px">Belum dimuat.</div>';
+  var rows=poolFiltered_(c.list),tanpa=c.list.filter(function(x){return !x.adaData;}).length;
+  var h=warn+'<div style="font-size:12px;color:var(--tx3);margin:8px 0">'+rows.length+' outlet ditampilkan, dari '+c.list.length+' outlet Pool Leader '+mon+' · dimuat '+y27Hm_(c.at)
+    +(tanpa?' · '+tanpa+' tidak ada di data kasus '+mon+' (cek di CRM)':'')+'</div>';
+  if(!rows.length)return h+'<div class="empty" style="padding:24px 20px">Tidak ada outlet untuk saringan ini.</div>';
+  return h+'<div class="tbl-wrap"><table><thead><tr><th>ID Outlet</th><th>Nama Outlet</th><th>Jatuh Tempo</th><th>Paket</th><th>Status Bayar</th><th>Invoice</th><th>Agen Invoice</th></tr></thead><tbody>'
+    +rows.map(function(x){return'<tr><td>'+engEsc(x.outletId)+'</td><td>'+engEsc(x.nama||'—')+'</td><td>'+engEsc(x.expired||'—')+'</td><td>'+engEsc(x.paket||'—')+'</td><td>'+engEsc(x.adaData?(x.bayar||'—'):'tidak ada di data')+'</td><td>'+(x.invoice?'<span class="badge badge-blu" style="font-size:10px">📄 Sudah ada</span>'+(x.noInvoice?' '+engEsc(x.noInvoice):''):(x.adaData?'belum tercatat':'cek di CRM'))+'</td><td>'+engEsc(x.agen||'belum diisi')+'</td></tr>';}).join('')
+    +'</tbody></table></div>';
+}
+function renderPoolTitipan(){
+  var me=Auth.getActive(),isSup=Auth.isSuperior();
+  if(_pool.user!==me){_pool.user=me;_pool.agen=null;_pool.q='';} // login lain di tab yang sama: saringan tidak terbawa
+  if(_pool.agen===null)_pool.agen=isSup?'':'__me__';
+  var c=_pool.cache[_pool.mon];
+  var names={};((c&&c.list)||[]).forEach(function(x){if(x.agen)names[x.agen]=1;});
+  if(_pool.agen&&_pool.agen!=='__me__')names[_pool.agen]=1;
+  function opt(v,label,sel){return'<option value="'+engEsc(v)+'"'+(v===sel?' selected':'')+'>'+engEsc(label)+'</option>';}
+  document.getElementById('tab-content').innerHTML=
+    '<div class="ov-section"><div class="ov-section-title">📄 Invoice Pool Leader (2027)</div>'
+    +'<div style="font-size:12px;color:var(--tx3);margin-bottom:10px">Pemilik kasus tetap Pool Leader. Daftar ini hanya untuk membuat invoice: tidak masuk blast, tidak diisi respons, klaim, atau NPS.<br>Cek di CRM sebelum membuat invoice: kolom Invoice mengikuti data sheet, invoice yang baru dibuat bisa belum tampil.</div>'
+    +'<div class="frow">'
+    +'<select id="pool-mon">'+POOL_MONTHS_.map(function(m){return opt(m,m,_pool.mon);}).join('')+'</select>'
+    +'<select id="pool-agen">'+opt('','Semua agen',_pool.agen)+(isSup?'':opt('__me__','Milik saya ('+me+')',_pool.agen))+Object.keys(names).sort().map(function(n){return opt(n,n,_pool.agen);}).join('')+'</select>'
+    +'<input class="fsearch" type="search" id="pool-q" placeholder="🔍 Cari nama / ID outlet..." value="'+engEsc(_pool.q)+'">'
+    +'<button class="btn btn-blu" id="pool-reload" style="padding:5px 12px;font-size:12px">📥 Muat ulang</button>'
+    +'</div><div id="pool-body">'+poolBodyHtml_()+'</div></div>';
+  document.getElementById('pool-mon').addEventListener('change',function(){_pool.mon=this.value;if(!_pool.cache[_pool.mon])poolLoad_(_pool.mon);renderPoolTitipan();});
+  document.getElementById('pool-agen').addEventListener('change',function(){_pool.agen=this.value;document.getElementById('pool-body').innerHTML=poolBodyHtml_();});
+  document.getElementById('pool-q').addEventListener('input',function(){_pool.q=this.value;document.getElementById('pool-body').innerHTML=poolBodyHtml_();});
+  document.getElementById('pool-reload').addEventListener('click',function(){poolLoad_(_pool.mon);renderPoolTitipan();});
+  // muat otomatis sekali per bulan; sesudah gagal hanya lewat tombol (tidak berulang sendiri)
+  if(!c&&!_pool.err[_pool.mon]&&!_pool.loading[_pool.mon]){poolLoad_(_pool.mon);document.getElementById('pool-body').innerHTML=poolBodyHtml_();}
+}
+
 function renderLoginLog(){
   if(!Auth.isSuperior())return; // defense-in-depth -- nav-hide bukan satu2nya guard, preseden CLM-06/CLM-11 A3
   document.getElementById('tab-content').innerHTML='<div class="empty" style="padding:48px 20px">⏳ Memuat login log...</div>';
@@ -9867,6 +9974,7 @@ function renderTab(tab){
     case 'churntrend':renderChurnTrend();break;
     case 'invoice':renderInvoiceTracker();break;
     case 'invsummary':renderInvoiceSummary();break;
+    case 'pooltitipan':renderPoolTitipan();break;
     case 'ratingnps':renderRatingNps();break;
     case 'rapor':renderRapor();break;
     case 'engagement':renderEngagement();break;
@@ -11578,8 +11686,11 @@ function mapPaymentStatus(raw){
 // tagihan udah pasti tampil di dashboard begitu masuk window itu, tapi belum tentu dibayar. Jangan
 // dicampur jadi satu status -- tampilin dampingan (payBadge) biar "Belum Lunas" + "Invoice Terkirim"
 // bisa muncul bareng tanpa nutupin satu sama lain.
+// 9 Des (diagnosis data asli 998 baris Pool 2027): sheet memakai "-" untuk 'tidak ada' dan "#..." untuk galat rumus, jadi nilai mentah membuat penanda menyala di semua baris.
+// Nilai dibersihkan: "", "-", "0", berawalan "#" = tidak ada.
+function invoiceCellVal_(v){var s=String(v==null?'':v).trim();return(s===''||s==='-'||s==='0'||s.charAt(0)==='#')?'':s;}
 function hasInvoiceSent(row){
-  return!!(String(row['No Invoice']||'').trim()||String(row['VA Merchant']||'').trim()||String(row['VA Outlet']||'').trim()||String(row['VA CRM']||'').trim());
+  return!!(invoiceCellVal_(row['No Invoice'])||invoiceCellVal_(row['VA Merchant'])||invoiceCellVal_(row['VA Outlet'])||invoiceCellVal_(row['VA CRM']));
 }
 function parseRupiah(v){
   if(typeof v==='string')v=parseFloat(v.replace(/[^0-9.-]/g,''))||0;
