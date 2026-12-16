@@ -3627,7 +3627,8 @@ function cumulativeFromDaily(dailyArr){
 // fallback-nama) DIKERJAIN LIVE saat render/compute, BUKAN disimpen -- biar ngikutin AgentsConfig
 // terbaru kalau ada agen baru/nonaktif (CLM-06), bukan roster beku dari waktu sync.
 var InvoiceTrackerStore={
-  KEY:'klopos_invoicetracker_v1',
+  // 10 Des: kunci v2 -- salinan v1 di browser bisa basi (simpan gagal karena kuota, yang lama tertinggal).
+  KEY:'klopos_invoicetracker_v2',
   // 23 Sep (fix): sebelum ini localStorage.setItem() di set()/upsertReassignment() NOL try/catch --
   // kalau kena QuotaExceededError, exception nyebrang ke syncInvoiceTrackerOnly's .then() dan ke-
   // tangkep .catch() SEBAGAI GAGAL FETCH (padahal fetch-nya sukses) -- data nggak pernah kesimpen,
@@ -3639,10 +3640,36 @@ var InvoiceTrackerStore={
     if(this._mem)return this._mem;
     try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{data:[],reassignments:[],syncedAt:null};}catch(e){return{data:[],reassignments:[],syncedAt:null};}
   },
+  // 10 Des: simpan di IndexedDB (kuota jauh lebih besar). localStorage hanya cadangan bila IndexedDB tak bisa.
   _persist:function(payload){
-    this._mem=payload;
+    var S=this;
+    S._mem=payload;
+    if(!_idbUsable){S._persistLokal(payload);return Promise.resolve();}
+    return _invIdb_(function(os){os.put(payload,S.KEY);}).then(function(){
+      try{localStorage.removeItem(S.KEY);}catch(e){}
+    },function(){
+      S._persistLokal(payload);
+      return _invIdb_(function(os){os['delete'](S.KEY);}).catch(function(){});   // jangan tinggalkan salinan basi
+    });
+  },
+  // Dipanggil sekali sebelum aplikasi mulai, supaya get() tetap sinkron.
+  muat:function(){
+    var S=this;
+    if(!_idbUsable)return Promise.resolve();
+    return _idbGet(S.KEY).then(function(v){
+      if(!v||!v.data||S._mem)return;
+      var lokal=null;
+      try{lokal=JSON.parse(localStorage.getItem(S.KEY)||'null');}catch(e){}
+      if(!lokal||String(v.syncedAt||'')>=String(lokal.syncedAt||''))S._mem=v;
+    }).catch(function(){});
+  },
+  _persistLokal:function(payload){
     try{localStorage.setItem(this.KEY,JSON.stringify(payload));}
-    catch(e){toast('⚠ Storage lokal penuh — data Invoice Tracker TIDAK disimpan permanen (tetap tampil sesi ini). Refresh halaman bakal balik basi sampai storage-nya lega.',7000);}
+    catch(e){
+      // 10 Des: jangan tinggalkan salinan lama. Kosong = pemeriksaan kesegaran mengambil ulang saat dimuat lagi.
+      try{localStorage.removeItem(this.KEY);}catch(e2){}
+      toast('⚠ Penyimpanan browser penuh — Invoice Tracker tampil untuk sesi ini dan diambil ulang saat halaman dimuat lagi.',7000);
+    }
   },
   set:function(data,reassignments){this._persist({data:data,reassignments:reassignments||[],syncedAt:new Date().toISOString()});},
   // CLM-10 §1b: optimistic local upsert-by-invCode abis submit tag/un-tag -- badge kepake instan,
@@ -3662,6 +3689,19 @@ var InvoiceTrackerStore={
     this._persist(d);
   }
 };
+try{localStorage.removeItem('klopos_invoicetracker_v1');}catch(e){}
+// Tulisan IndexedDB khusus: kuota penuh membatalkan transaksi (onabort), yang tidak ditangani _idbSet.
+function _invIdb_(aksi){
+  return _idbOpen().then(function(db){
+    return new Promise(function(resolve,reject){
+      var tx=db.transaction('kv','readwrite');
+      tx.oncomplete=function(){resolve();};
+      tx.onerror=tx.onabort=function(){reject(tx.error);};
+      aksi(tx.objectStore('kv'));
+    });
+  });
+}
+_storeReady=_storeReady.then(function(){return InvoiceTrackerStore.muat();});
 
 // ── CLM-04 TARGETS STORE (configurable, Sekar CRUD) ─────────────────────────
 var Targets={
@@ -4208,6 +4248,12 @@ var INVOICE_FRESHNESS_KEY='klopos_invoice_freshness_v1';
 // 15 Okt: store kosong tapi marker freshness sudah "terkini" (mis. storage lokal penuh / device baru) ->
 // auto-sync berbasis freshness nggak pernah jalan lagi, agen buntu (tombol sync cuma ada di Master & Assign).
 function invoiceTrackerEmpty_(){var d=InvoiceTrackerStore.get();return!(d.data&&d.data.length);}
+var INV_BELUM_DIMUAT_='Data invoice belum dimuat';
+function potensiCell_(nilai){
+  return invoiceTrackerEmpty_()
+    ?'<td style="text-align:right;color:var(--tx3);font-size:10px">'+INV_BELUM_DIMUAT_+'</td>'
+    :'<td style="text-align:right;color:var(--blu)">'+fmtRpFull(nilai)+'</td>';
+}
 var _invAutoTried=false;
 function invoiceEmptyStateHtml_(){
   if(!_invAutoTried){_invAutoTried=true;setTimeout(function(){syncInvoiceTrackerOnly({silent:true});},50);}
@@ -6258,6 +6304,10 @@ function renderOverview(){
       +'<thead><tr><th>Nama TC</th><th style="text-align:right">Jumlah Invoice</th><th style="text-align:right">Revenue</th></tr></thead>'
       +'<tbody>'+invTcRowsHtml+'</tbody></table></div></div>'):'');
 
+  // 10 Des: data belum terambil/gagal bukan berarti nol.
+  if(invoiceTrackerEmpty_())invRenewalSummaryHtml='<div class="ov-section-title" style="margin-top:12px">📋 Summary Renewal Invoice ('+currentMonthKey+' '+claimYY_(currentMonthKey)+' vs '+prevMonthKey+' '+claimYY_(prevMonthKey)+')</div>'
+    +'<div class="card empty">'+INV_BELUM_DIMUAT_+'</div>';
+
   var dvCurUT=UpsellTeamStore.getMonth(currentMonthKey);
   // 19 Agu (request operator): compare month bebas pilih -- dvPrevMonthKey/dvDaysInPrevMonth
   // dipakai BARENG oleh Daily View DAN MTD per-Agen (1 state `dvCompareMonth` shared, biar dropdown
@@ -6630,7 +6680,7 @@ function renderOverview(){
           attachCell='<td style="text-align:right">'+(ar.synced?(ar.pct+'% <span style="color:var(--tx3);font-size:10px">('+ar.dealCount+'/'+ar.denom+')</span>'):'—')+'</td>';
         }
         var potential=computeAgentInvoicePotential(ag);
-        var potentialCell='<td style="text-align:right;color:var(--blu)">'+fmtRpFull(potential[potentialKey])+'</td>';
+        var potentialCell=potensiCell_(potential[potentialKey]);
         totals.prevRev+=c.prev.revenue;totals.curRev+=c.cur.revenue;
         totals.prevCnt+=c.prev.count;totals.curCnt+=c.cur.count;
         totals.liveRev+=live.cur.revenue;totals.liveCnt+=live.cur.count;
@@ -6679,7 +6729,7 @@ function renderOverview(){
         +'<td style="text-align:right">'+totals.liveCnt+'</td>'
         +'<td style="text-align:right">'+fmtRpFull(totalArpuPrev)+'</td>'
         +'<td style="text-align:right">'+fmtRpFull(totalArpu)+'</td>'
-        +'<td style="text-align:right;color:var(--blu)">'+fmtRpFull(totals.potential)+'</td>'
+        +potensiCell_(totals.potential)
         +'</tr>';
       return rows+totalRow;
     }
@@ -12576,7 +12626,9 @@ function syncInvoiceTrackerOnly(syncOpts){
     .then(function(r){if(timer)clearTimeout(timer);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(json){
       if(json&&json.error==='unauthorized'){confirmUnauthorizedThenLogout();throw new Error('unauthorized');}
-      InvoiceTrackerStore.set(json.data||[],json.reassignments||[]);
+      // 10 Des: 200 berisi {error} adalah gagal; jangan menimpa data dengan daftar kosong.
+      if(!json||json.error||!Array.isArray(json.data))throw new Error((json&&json.error)||'jawaban tidak dikenal');
+      InvoiceTrackerStore.set(json.data,json.reassignments||[]);
       renderTab(currentTab);
       if(!silent)toast('Invoice Tracker tersimpan: '+(json.total||0)+' invoice',5000);
       else toast('🔄 Invoice Tracker ter-update otomatis di latar belakang ('+(json.total||0)+' invoice).',4000);
