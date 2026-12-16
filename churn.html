@@ -11465,6 +11465,7 @@ function syncMonthList(months,opts){
   opts=opts||{};
   var btn=opts.btnId?document.getElementById(opts.btnId):null;
   if(btn)btn.disabled=true;
+  var invSeen={}; // 14 Des: record yang punya invoice di salah satu baris pada run sync ini (lokal per run)
 
   function doNext(idx){
     if(idx>=months.length){
@@ -11560,7 +11561,9 @@ function syncMonthList(months,opts){
             bulan:bulan||null},invoiceFieldsFromRow(row));
           Object.keys(nf).forEach(function(k){if(nf[k]===null||nf[k]==='')delete nf[k];});
           var _pool=is27?(d.records27||(d.records27=[])):d.records;var ex=_pool.find(function(r){return r.id===recId;});
+          if(nf.invoiceSent)invSeen[recId]=1;
           if(ex){
+            if(!invSeen[recId])delete ex.invoiceSent; // 14 Des: tidak ada invoice = cabut tanda lama (null sudah dibuang dari nf)
             var _oc=(ex.cohortMonths||ex.bulan||'').split(',').filter(Boolean);
             if(bulan&&_oc.indexOf(bulan)<0)_oc.push(bulan);
             Object.keys(nf).forEach(function(k){ex[k]=nf[k];});
@@ -11755,6 +11758,7 @@ function syncFromGAS(opts){
       var imported=0,updated=0,skipped=0;
       // 4 Agu (operator): auto-mark RESPON POSITIF/PAID CRM/SELF ONBOARD (lihat catatan di syncMonthList)
       var autoPaidChanged=[];
+      var invSeen={}; // 14 Des: sama dengan syncMonthList
       rows.forEach(function(row){
         var outletId=String(row['ID Outlet']!=null?row['ID Outlet']:'').trim();
         if(!outletId)return;
@@ -11818,7 +11822,9 @@ function syncFromGAS(opts){
         // Hapus null agar hemat storage
         Object.keys(newFields).forEach(function(k){if(newFields[k]===null||newFields[k]==='')delete newFields[k];});
         var existing=d.records.find(function(r){return r.id===recId;});
+        if(newFields.invoiceSent)invSeen[recId]=1;
         if(existing){
+          if(!invSeen[recId])delete existing.invoiceSent; // 14 Des: cabut tanda lama
           var _ec=(existing.cohortMonths||existing.bulan||'').split(',').filter(Boolean);
           if(bulan&&_ec.indexOf(bulan)<0)_ec.push(bulan);
           Object.keys(newFields).forEach(function(k){existing[k]=newFields[k];});
