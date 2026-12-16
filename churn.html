@@ -710,6 +710,7 @@ function tcAlasanToRespDetail(visitTC){
   if(!a)return null;
   if(a.indexOf('MASIH MENGGUNAKAN MAJOO')===0)return'INDIKASI AKUN BARU';
   if(a.indexOf('OUTLET TUTUP SEMENTARA')===0)return'OUTLET TUTUP SEMENTARA';
+  if(a==='PINDAH KE KOMPETITOR'&&visitTC.aturanBaru&&visitTC.sumber==='baru')return'PINDAH KE KOMPETITOR - NO DETAIL'; // 9 Des (operator): form baru tanpa rincian
   if(RESP_DETAILS['RESPON NEGATIF'].indexOf(a)>=0)return a;
   return null;
 }
@@ -723,13 +724,35 @@ function computeAutoTcResponse(r){
 // (syncVisitTCOnly) WAJIB cek paid DULUAN sebelum manggil ini -- kalau case udah kebayar, applyAutoTcResponse
 // JANGAN dipanggil sama sekali (bukan cuma "biar ketimpa lagi") -- dulu ini bikin oscillasi TC<->Paid
 // tiap sync ulang, audit log spam nggak berguna. Paid SELALU menang, TC cuma relevan kalau BELUM kebayar.
+// 10 Des: SAMA dengan tcPutusan_ di server (server tetap pemutus akhir). Hanya kecocokan Join Code persis.
+// HANYA berlaku bila endpoint menandai server baru (visitTC.aturanBaru); di server lama Auto-TC persis seperti sebelumnya.
+function tcBolehMenimpa_(r,target){
+  var v=r.visitTC||{},at=Number(v.visitAt)||0;
+  if(!v.joinPersis||!at)return false;
+  var cur=r.response||{};
+  var s=String(cur.category||'').trim().toUpperCase(),d=String(cur.detail||'').trim().toUpperCase();
+  if(s==='RESPON POSITIF'&&/^PAID\b/.test(d))return false;
+  if(s==='NOMOR TIDAK VALID'||s==='BUKAN RENEWAL')return false;
+  if(target.detail==='PINDAH KE KOMPETITOR - NO DETAIL'&&s==='RESPON NEGATIF'&&d.indexOf('PINDAH KE KOMPETITOR')===0)return false;
+  if(!s||s==='NO RESPONSE')return true;
+  if(String(cur.updatedBy||'').indexOf('Sistem (Auto-TC')===0)return true;
+  var t=cur.updatedAt?new Date(cur.updatedAt).getTime():NaN;
+  return !(t>at); // isian yang lebih baru dari kunjungan tetap
+}
 function applyAutoTcResponse(r){
   var target=computeAutoTcResponse(r);
   if(!target)return false;
   var cur=r.response||{};
   if(cur.category===target.category&&cur.detail===target.detail)return false;
+  var baru=!!r.visitTC.aturanBaru;
+  if(baru&&!tcBolehMenimpa_(r,target))return false;
   var prevCat=cur.category||null,prevDetail=cur.detail||null;
-  r.response=Object.assign({},cur,{category:target.category,detail:target.detail,updatedAt:new Date().toISOString(),updatedBy:'Sistem (Auto-TC Visit)'});
+  var waktu=new Date().toISOString();
+  if(baru){ // waktu kunjungan (atau waktu isian yang ditimpa bila lebih baru), supaya isian server yang LEBIH baru menang saat digabung
+    var at=Number(r.visitTC.visitAt),tLama=cur.updatedAt?new Date(cur.updatedAt).getTime():NaN;
+    waktu=tLama>at?cur.updatedAt:new Date(at).toISOString();
+  }
+  r.response=Object.assign({},cur,{category:target.category,detail:target.detail,updatedAt:waktu,updatedBy:'Sistem (Auto-TC Visit)'});
   r.responseAudit=r.responseAudit||[];
   r.responseAudit.push({by:'Sistem (Auto-TC Visit)',at:new Date().toISOString(),field:'kategori',
     from:prevCat?(prevCat+(prevDetail?' - '+prevDetail:'')):'Belum Dikategorikan',
@@ -4433,7 +4456,9 @@ function respSheetFingerprint(resp,agent,npsEvidence){
 function buildWbPayload(r,me){
   var resp=r.response||{};
   var now=new Date().toISOString();
+  var tcAt=(me==='Sistem (Auto-TC Visit)'&&r.visitTC&&r.visitTC.aturanBaru&&r.visitTC.joinPersis)?Number(r.visitTC.visitAt)||0:0;
   return{
+    tcVisitAt:tcAt?new Date(tcAt).toISOString():undefined, // 10 Des: tanpa ini server menolak Auto-TC
     action:'writeResponse',
     key:r.id,
     'ID Outlet':r.outletId||r.id,
@@ -4753,11 +4778,11 @@ function renderMultiSelect(filterName,baseTitle,options,selected){
   if(selected.length===0)summary='Semua '+baseTitle;
   else if(selected.length===1){
     var f=options.find(function(o){return o.value===selected[0];});
-    summary=f?f.label:selected[0];
+    summary=engEsc(f?f.label:selected[0]);
   }else summary=baseTitle+' ('+selected.length+')';
   var rows=options.map(function(o){
-    var v=String(o.value).replace(/"/g,'&quot;'),lb=String(o.label).replace(/"/g,'&quot;');
-    return'<label class="msel-opt-row"><input type="checkbox" class="msel-opt" data-filter="'+filterName+'" data-label="'+lb+'" value="'+v+'"'+(selSet.has(o.value)?' checked':'')+'>'+o.label+'</label>';
+    var v=engEsc(o.value),lb=engEsc(o.label);
+    return'<label class="msel-opt-row"><input type="checkbox" class="msel-opt" data-filter="'+filterName+'" data-label="'+lb+'" value="'+v+'"'+(selSet.has(o.value)?' checked':'')+'>'+lb+'</label>';
   }).join('');
   // CLM-11 Fase G6: header Pilih semua / Kosongkan -- cuma kalau ada opsi (kalau kosong nggak guna).
   var tools=options.length?('<div class="msel-tools"><button type="button" data-msel-all="'+filterName+'">Pilih semua</button><button type="button" data-msel-clear="'+filterName+'">Kosongkan</button></div>'):'';
@@ -4770,7 +4795,7 @@ function renderMultiSelect(filterName,baseTitle,options,selected){
 function respBadge(cat){
   if(!cat)return'<span class="badge badge-gray">Belum Dikategorikan</span>';
   var c=RESP_CATS[cat];
-  return'<span class="badge badge-'+(c?c.color:'gray')+'">'+cat+'</span>';
+  return'<span class="badge badge-'+(c?c.color:'gray')+'">'+engEsc(cat)+'</span>';
 }
 
 function blastBadge(s){
@@ -4803,7 +4828,7 @@ function waIcon(status){
 function lifecycleBadge(s){
   if(!s)return'<span class="badge badge-gray">—</span>';
   var map={'active':'badge-grn','hot_period':'badge-grn','grace_period':'badge-blu','cold_period':'badge-gray','zombie_period':'badge-red'};
-  return'<span class="badge '+(map[s]||'badge-gray')+'">'+s+'</span>';
+  return'<span class="badge '+(map[s]||'badge-gray')+'">'+engEsc(s)+'</span>';
 }
 
 function fmtRpShort(n){
@@ -10298,6 +10323,82 @@ function saveEngModal(){
   }).then(function(){if(btn){btn.disabled=false;btn.textContent='Simpan';}});
 }
 
+// 9 Des (Visit TC): helper tampilan detail outlet. Semua nilai dari sheet/form dianggap TIDAK tepercaya:
+// teks di-escape (engEsc), tautan hanya http/https. dtlLink_ menggantikan <a href> mentah (bisa javascript:).
+function dtlUrlOk_(u){return /^https?:\/\//i.test(String(u==null?'':u).trim());}
+function dtlLink_(u){
+  var s=String(u==null?'':u).trim();
+  if(!s)return'—';
+  if(!dtlUrlOk_(s))return engEsc(s);
+  return'<a href="'+engEsc(s)+'" target="_blank" rel="noopener noreferrer" style="color:var(--pri)">Lihat ↗</a>';
+}
+// Topeng nomor HP di tampilan isian form TC (9 Des, putusan operator via Ubay): pemilik data (assignedAgent), supervisor/leader,
+// dan nomor yang ditandai GC melihat penuh (canSeePhone, aturan yang sama dengan openDetail); selain itu nomor dimasker lewat maskPhone.
+// Aturan: hanya nomor HP seluler Indonesia = digit (spasi, titik, strip, kurung boleh sebagai pemisah antar kelompok digit) yang
+// bila disambung berbentuk 08xxxxxxxx (10-13 digit) atau 628xxxxxxxx (11-14 digit; boleh diawali +). Selain itu tidak disentuh
+// (nominal rupiah, tanggal, ID outlet, nomor telepon rumah 021, dst.). INI TOPENG TAMPILAN KLIEN, bukan kontrol akses:
+// server tetap mengirim isian apa adanya ke semua pemegang token.
+function dtlIsMobileDigits_(d){return /^(?:0|62)8[0-9]{8,11}$/.test(d);}
+function dtlSpanEnd_(s,g,i){ // indeks kelompok terakhir yang membentuk nomor HP bila disambung mulai i; -1 = tidak ada
+  var best=-1,digits='';
+  for(var j=i;j<g.length;j++){
+    if(j>i&&!/^[\s().\-–—]{1,3}$/.test(s.slice(g[j-1].en,g[j].st)))break;
+    digits+=g[j].d;
+    if(digits.length>14)break;
+    if(dtlIsMobileDigits_(digits))best=j;
+  }
+  return best;
+}
+function dtlMaskPhones_(s){
+  s=String(s==null?'':s);
+  var re=/[0-9]+/g,g=[],m;
+  while((m=re.exec(s))!==null)g.push({st:m.index,en:m.index+m[0].length,d:m[0]});
+  var out='',pos=0,i=0;
+  while(i<g.length){
+    var best=dtlSpanEnd_(s,g,i);
+    if(best<0){i++;continue;}
+    // "Jam 08.00 0812 ...": bila di tengah rentang ada awal nomor yang menjangkau sejauh itu atau lebih, mulai dari sana.
+    for(var n=i+1;n<=best;n++){
+      if(!/^(08|62)/.test(g[n].d))continue;
+      var e=dtlSpanEnd_(s,g,n);
+      if(e>=best){i=n;best=e;}
+    }
+    var st=g[i].st;
+    if(st>0&&(s.charAt(st-1)==='+'||s.charAt(st-1)==='('))st--;
+    var all='';for(var k=i;k<=best;k++)all+=g[k].d;
+    out+=s.slice(pos,st)+maskPhone(all);
+    pos=g[best].en;
+    i=best+1;
+  }
+  return out+s.slice(pos);
+}
+// Isian form TC lengkap (judul: nilai, hanya yang terisi). Sumber: r.visitTC.isian = [[judul,nilai],...] dari server.
+function dtlIsianRows_(ia,canSeePhone){
+  if(!Array.isArray(ia)||!ia.length)return'';
+  var rows=ia.map(function(p){
+    if(!Array.isArray(p)||p.length<2)return'';
+    var j=String(p[0]==null?'':p[0]).trim(),v=String(p[1]==null?'':p[1]).trim();
+    if(!j||!v)return'';
+    var cell;
+    var mv=canSeePhone?v:dtlMaskPhones_(v);
+    if(mv!==v)cell=engEsc(mv); // ada nomor yang dimasker: tampil teks saja, tanpa tautan (tautan bisa memuat nomor, mis. wa.me)
+    else cell=dtlUrlOk_(v)?dtlLink_(v):engEsc(v);
+    return'<tr><td style="color:var(--tx3);vertical-align:top">'+engEsc(j)+'</td><td style="word-break:break-word">'+cell+'</td></tr>';
+  }).join('');
+  if(!rows)return'';
+  return'<tr><td colspan="2" style="padding-top:8px;color:var(--tx3);font-size:10px;font-weight:700;text-transform:uppercase">— Semua isian form TC —</td></tr>'+rows;
+}
+// Normalisasi isian dari server sebelum disimpan di Store: hanya pasangan terisi, nilai maks 600 karakter, maks 80 pasangan.
+function normVisitIsian_(ia){
+  if(!Array.isArray(ia))return null;
+  var out=[];
+  for(var i=0;i<ia.length&&out.length<80;i++){
+    var p=ia[i];if(!Array.isArray(p)||p.length<2)continue;
+    var j=String(p[0]==null?'':p[0]).trim().slice(0,120),v=String(p[1]==null?'':p[1]).trim().slice(0,600);
+    if(j&&v)out.push([j,v]);
+  }
+  return out.length?out:null;
+}
 function openDetail(id){
   var d=Store.get();
   var r=findRec_(d,id);
@@ -10313,47 +10414,47 @@ function openDetail(id){
     sheetSection='<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bdr)">'
       +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">Data dari Sheets</div>'
       +'<table style="width:100%;font-size:12px">'
-      +'<tr><td style="color:var(--tx3);width:45%">ID Merchant</td><td>'+(r.idMerchant||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Nama Merchant</td><td>'+(r.namaMerchant||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3);width:45%">ID Merchant</td><td>'+engEsc(r.idMerchant||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Nama Merchant</td><td>'+engEsc(r.namaMerchant||'—')+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">Lifecycle Status</td><td>'+lifecycleBadge(r.lifecycleStatus)+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">GTV Last 3 Bulan</td><td><strong style="color:var(--grn)">'+fmtRpShort(r.gtvLast3M)+'</strong></td></tr>'
-      +'<tr><td style="color:var(--tx3)">Kategori Merchant</td><td>'+(r.merchantKategori||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Kategori Outlet</td><td>'+(r.outletKategori||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Jumlah Outlet</td><td>'+(r.jumlahOutlet||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Kategori Merchant</td><td>'+engEsc(r.merchantKategori||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Kategori Outlet</td><td>'+engEsc(r.outletKategori||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Jumlah Outlet</td><td>'+engEsc(r.jumlahOutlet||'—')+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">First Buy Date</td><td>'+fmtDate(r.firstBuyDate)+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Periode</td><td>'+(r.periode||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Support</td><td>'+(r.supportName||'—')+(r.supportType?' ('+r.supportType+')':'')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">No Invoice</td><td>'+(r.noInvoice||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Periode</td><td>'+engEsc(r.periode||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Support</td><td>'+engEsc(r.supportName||'—')+(r.supportType?' ('+engEsc(r.supportType)+')':'')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">No Invoice</td><td>'+engEsc(r.noInvoice||'—')+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">Tgl Penagihan</td><td>'+fmtDate(r.tanggalPenagihan)+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">Tgl Bayar</td><td>'+fmtDate(r.tanggalBayar)+'</td></tr>'
       +'<tr><td style="color:var(--tx3)">Total Tagihan</td><td>'+fmtRpShort(r.totalTagihan)+'</td></tr>'
-      +(r.keterangan?'<tr><td style="color:var(--tx3)">Keterangan</td><td>'+(r.keterangan)+'</td></tr>':'')
-      +(r.hwcz?'<tr><td style="color:var(--tx3)">HWCZ</td><td>'+(r.hwcz)+'</td></tr>':'')
-      +(r.bulan?'<tr><td style="color:var(--tx3)">Dari Sheet</td><td>[Raw] '+(r.bulan)+'</td></tr>':'')
+      +(r.keterangan?'<tr><td style="color:var(--tx3)">Keterangan</td><td>'+engEsc(r.keterangan)+'</td></tr>':'')
+      +(r.hwcz?'<tr><td style="color:var(--tx3)">HWCZ</td><td>'+engEsc(r.hwcz)+'</td></tr>':'')
+      +(r.bulan?'<tr><td style="color:var(--tx3)">Dari Sheet</td><td>[Raw] '+engEsc(r.bulan)+'</td></tr>':'')
       +'</table></div>';
   }
   document.getElementById('detail-body').innerHTML=
     '<div class="grid2" style="gap:16px">'
     +'<div><table style="width:100%;font-size:13px">'
-    +'<tr><td style="color:var(--tx3);width:40%">ID Outlet</td><td><strong>'+(r.outletId||r.id)+'</strong>'+(r.bulan?'&nbsp;<span class="badge badge-pri" style="font-size:10px">'+r.bulan+'</span>':'')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Nama</td><td><strong>'+r.outletName+'</strong></td></tr>'
-    +'<tr><td style="color:var(--tx3)">Email</td><td>'+(r.email||'—')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Paket Aktif</td><td>'+(r.packageTier||'—')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Paket (dibayar)</td><td>'+(r.productPackage||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3);width:40%">ID Outlet</td><td><strong>'+engEsc(r.outletId||r.id)+'</strong>'+(r.bulan?'&nbsp;<span class="badge badge-pri" style="font-size:10px">'+engEsc(r.bulan)+'</span>':'')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Nama</td><td><strong>'+engEsc(r.outletName)+'</strong></td></tr>'
+    +'<tr><td style="color:var(--tx3)">Email</td><td>'+engEsc(r.email||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Paket Aktif</td><td>'+engEsc(r.packageTier||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Paket (dibayar)</td><td>'+engEsc(r.productPackage||'—')+'</td></tr>'
     +'<tr><td style="color:var(--tx3)">Expired</td><td>'+fmtDate(r.expiryDate)+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Nomor HP</td><td>'+(canSeePhone?'<span class="phone-full">'+r.phone+'</span>':maskPhone(r.phone))+(isDummy?' <span class="dummy-flag">🚫 Dummy</span>':'')+(isGC?' '+gcWatchlistBadge(r.phone):'')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Agen</td><td>'+(r.assignedAgent||'Unassigned')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Nomor HP</td><td>'+(canSeePhone?'<span class="phone-full">'+engEsc(r.phone)+'</span>':maskPhone(r.phone))+(isDummy?' <span class="dummy-flag">🚫 Dummy</span>':'')+(isGC?' '+gcWatchlistBadge(r.phone):'')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Agen</td><td>'+engEsc(r.assignedAgent||'Unassigned')+'</td></tr>'
     +'<tr><td style="color:var(--tx3)">Blast</td><td>'+blastBadge(r.blastStatus)+'</td></tr>'
     +'<tr><td style="color:var(--tx3)">Last Blast</td><td>'+fmtRelativeBlast(recordLastBlastAt(r))+'</td></tr>'
     +'</table>'+sheetSection+'</div>'
     +'<div><table style="width:100%;font-size:13px">'
     +'<tr><td style="color:var(--tx3);width:45%">Kategori</td><td>'+respBadge(resp.category)+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Detail</td><td>'+(resp.detail||'—')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">HP Update</td><td>'+(resp.updatedPhone?(canSeePhone?'<span class="phone-full">'+resp.updatedPhone+'</span>':maskPhone(resp.updatedPhone)):'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Detail</td><td>'+engEsc(resp.detail||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">HP Update</td><td>'+(resp.updatedPhone?(canSeePhone?'<span class="phone-full">'+engEsc(resp.updatedPhone)+'</span>':maskPhone(resp.updatedPhone)):'—')+'</td></tr>'
     +'<tr><td style="color:var(--tx3)">Status WA</td><td>'+waIcon(resp.waStatus)+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Catatan</td><td>'+(resp.note||'—')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Evidence</td><td>'+(resp.evidenceLink?'<a href="'+resp.evidenceLink+'" target="_blank" style="color:var(--pri)">Lihat ↗</a>':'—')+'</td></tr>'
-    +'<tr><td style="color:var(--tx3)">Update oleh</td><td>'+(resp.updatedBy||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Catatan</td><td>'+engEsc(resp.note||'—')+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Evidence</td><td>'+dtlLink_(resp.evidenceLink)+'</td></tr>'
+    +'<tr><td style="color:var(--tx3)">Update oleh</td><td>'+engEsc(resp.updatedBy||'—')+'</td></tr>'
     +'<tr><td style="color:var(--tx3)">Tgl Update</td><td>'+(resp.updatedAt?fmtDate(resp.updatedAt):'—')+'</td></tr>'
     +'</table></div></div>'
     +(function(){
@@ -10363,9 +10464,9 @@ function openDetail(id){
         +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">⭐ Klaim Upselling</div>'
         +lines.map(function(p){
           var line=r.upsell[p.key];
-          return'<div style="font-size:12px;color:var(--tx2);padding:3px 0">'+p.icon+' '+p.label+': <strong>'+line.count+'</strong> '+upsellLineBadge(line)
-            +(line.rejectReason?' <span style="color:var(--red)">('+line.rejectReason+')</span>':'')
-            +' <span style="color:var(--tx3)">— kredit '+(line.agentCredit||'—')+'</span></div>';
+          return'<div style="font-size:12px;color:var(--tx2);padding:3px 0">'+p.icon+' '+p.label+': <strong>'+engEsc(line.count)+'</strong> '+upsellLineBadge(line)
+            +(line.rejectReason?' <span style="color:var(--red)">('+engEsc(line.rejectReason)+')</span>':'')
+            +' <span style="color:var(--tx3)">— kredit '+engEsc(line.agentCredit||'—')+'</span></div>';
         }).join('')
         +'</div>';
     })()
@@ -10377,34 +10478,35 @@ function openDetail(id){
       +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">🚶 Visit TC</div>'
       +(resp.category?'<div style="font-size:11px;color:var(--org);background:var(--sur2);border:1px solid var(--org);border-radius:var(--rs);padding:6px 8px;margin-bottom:8px">⚠ Case ini juga punya response biasa (Report) — kemungkinan sama-sama tercatat, cek histori sebelum dipakai buat laporan churn reason.</div>':'')
       +'<table style="width:100%;font-size:12px">'
-      +'<tr><td style="color:var(--tx3);width:45%">Nama CS/Trainer</td><td>'+(r.visitTC.csName||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Program</td><td>'+(r.visitTC.program||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Status Visit</td><td>'+(r.visitTC.statusVisit||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Alasan Churn</td><td>'+(r.visitTC.alasanChurn||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Note Tambahan</td><td>'+(r.visitTC.noteTambahan||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Ingin Tetap Berlangganan</td><td>'+(r.visitTC.inginTetap||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">PIC Ditemui</td><td>'+(r.visitTC.picNama||'—')+(r.visitTC.picRole?' ('+r.visitTC.picRole+')':'')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">PIC Dapat Dihubungi</td><td>'+(r.visitTC.picKontakNama||'—')+(r.visitTC.picKontak?' — '+r.visitTC.picKontak:'')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Pernah Pakai majoo Sebelumnya</td><td>'+(r.visitTC.pernahMenggunakanMajoo||'—')+'</td></tr>'
-      +'<tr><td style="color:var(--tx3)">Foto Visit</td><td>'+(r.visitTC.fotoVisit?'<a href="'+r.visitTC.fotoVisit+'" target="_blank" style="color:var(--pri)">Lihat ↗</a>':'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3);width:45%">Nama CS/Trainer</td><td>'+engEsc(r.visitTC.csName||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Program</td><td>'+engEsc(r.visitTC.program||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Status Visit</td><td>'+engEsc(r.visitTC.statusVisit||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Alasan Churn</td><td>'+engEsc(r.visitTC.alasanChurn||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Note Tambahan</td><td>'+engEsc(r.visitTC.noteTambahan||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Ingin Tetap Berlangganan</td><td>'+engEsc(r.visitTC.inginTetap||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">PIC Ditemui</td><td>'+engEsc(r.visitTC.picNama||'—')+(r.visitTC.picRole?' ('+engEsc(r.visitTC.picRole)+')':'')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">PIC Dapat Dihubungi</td><td>'+engEsc(r.visitTC.picKontakNama||'—')+(r.visitTC.picKontak?' — '+engEsc(r.visitTC.picKontak):'')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Pernah Pakai majoo Sebelumnya</td><td>'+engEsc(r.visitTC.pernahMenggunakanMajoo||'—')+'</td></tr>'
+      +'<tr><td style="color:var(--tx3)">Foto Visit</td><td>'+dtlLink_(r.visitTC.fotoVisit)+'</td></tr>'
       // 22 Agu: field ekstra khusus cabang form "Recycle/Akun Baru" -- cuma keisi kalau visit itu genuinely
       // masuk cabang ini, jadi disembunyiin total kalau kosong biar nggak numpuk noise buat visit biasa.
       +(r.visitTC.emailAkunBaru||r.visitTC.customerId||r.visitTC.noInvoice||r.visitTC.namaSalesMajoo||r.visitTC.collectAlasanRecycle||r.visitTC.recordingEvidenceRecycle
         ?('<tr><td colspan="2" style="padding-top:8px;color:var(--tx3);font-size:10px;font-weight:700;text-transform:uppercase">— Detail Recycle/Akun Baru —</td></tr>'
-          +'<tr><td style="color:var(--tx3)">Email Akun Baru</td><td>'+(r.visitTC.emailAkunBaru||'—')+'</td></tr>'
-          +'<tr><td style="color:var(--tx3)">Customer ID</td><td>'+(r.visitTC.customerId||'—')+'</td></tr>'
-          +'<tr><td style="color:var(--tx3)">No Invoice</td><td>'+(r.visitTC.noInvoice||'—')+'</td></tr>'
-          +'<tr><td style="color:var(--tx3)">Sales majoo</td><td>'+(r.visitTC.namaSalesMajoo||'—')+(r.visitTC.kontakSalesMajoo?' — '+r.visitTC.kontakSalesMajoo:'')+'</td></tr>'
-          +'<tr><td style="color:var(--tx3)">Alasan Recycle</td><td>'+(r.visitTC.collectAlasanRecycle||'—')+'</td></tr>'
-          +'<tr><td style="color:var(--tx3)">Evidence Recycle</td><td>'+(r.visitTC.recordingEvidenceRecycle?'<a href="'+r.visitTC.recordingEvidenceRecycle+'" target="_blank" style="color:var(--pri)">Lihat ↗</a>':'—')+(r.visitTC.noteEvidenceRecycle?'<br><span style="font-size:11px;color:var(--tx3)">'+r.visitTC.noteEvidenceRecycle+'</span>':'')+'</td></tr>')
+          +'<tr><td style="color:var(--tx3)">Email Akun Baru</td><td>'+engEsc(r.visitTC.emailAkunBaru||'—')+'</td></tr>'
+          +'<tr><td style="color:var(--tx3)">Customer ID</td><td>'+engEsc(r.visitTC.customerId||'—')+'</td></tr>'
+          +'<tr><td style="color:var(--tx3)">No Invoice</td><td>'+engEsc(r.visitTC.noInvoice||'—')+'</td></tr>'
+          +'<tr><td style="color:var(--tx3)">Sales majoo</td><td>'+engEsc(r.visitTC.namaSalesMajoo||'—')+(r.visitTC.kontakSalesMajoo?' — '+engEsc(r.visitTC.kontakSalesMajoo):'')+'</td></tr>'
+          +'<tr><td style="color:var(--tx3)">Alasan Recycle</td><td>'+engEsc(r.visitTC.collectAlasanRecycle||'—')+'</td></tr>'
+          +'<tr><td style="color:var(--tx3)">Evidence Recycle</td><td>'+dtlLink_(r.visitTC.recordingEvidenceRecycle)+(r.visitTC.noteEvidenceRecycle?'<br><span style="font-size:11px;color:var(--tx3)">'+engEsc(r.visitTC.noteEvidenceRecycle)+'</span>':'')+'</td></tr>')
         :'')
-      +(r.visitTC.linkRecording?'<tr><td style="color:var(--tx3)">Link Recording</td><td><a href="'+r.visitTC.linkRecording+'" target="_blank" style="color:var(--pri)">Lihat ↗</a></td></tr>':'')
+      +(r.visitTC.linkRecording?'<tr><td style="color:var(--tx3)">Link Recording</td><td>'+dtlLink_(r.visitTC.linkRecording)+'</td></tr>':'')
+      +dtlIsianRows_(r.visitTC.isian,canSeePhone)
       +'</table></div>'):'')
     +(r.responseAudit&&r.responseAudit.length
       ?'<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bdr)">'
         +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">🕘 Riwayat Perubahan</div>'
         +r.responseAudit.slice().reverse().map(function(a){
-          return'<div style="font-size:12px;color:var(--tx2);padding:3px 0;border-bottom:1px dashed var(--bdr)">'+fmtDate(a.at)+' · <strong>'+a.by+'</strong> · '+(a.field||'kategori')+': '+(a.from||'—')+' → '+(a.to||'—')+'</div>';
+          return'<div style="font-size:12px;color:var(--tx2);padding:3px 0;border-bottom:1px dashed var(--bdr)">'+fmtDate(a.at)+' · <strong>'+engEsc(a.by)+'</strong> · '+engEsc(a.field||'kategori')+': '+engEsc(a.from||'—')+' → '+engEsc(a.to||'—')+'</div>';
         }).join('')
         +'</div>'
       :'');
@@ -11647,7 +11749,7 @@ function checkFreshnessAndAutoSync(){
         {server:json.lastRefreshInvoice,known:getKnownInvoiceFreshness,set:setKnownInvoiceFreshness,
           empty:invoiceTrackerEmpty_,
           fn:function(done){syncInvoiceTrackerOnly({silent:true,onComplete:done});}},
-        {server:json.lastRefreshVisitTC,known:getKnownVisitTCFreshness,set:setKnownVisitTCFreshness,
+        {server:Math.max(Number(json.lastRefreshVisitTC)||0,Number(json.lastRefreshVisitTCGab)||0),known:getKnownVisitTCFreshness,set:setKnownVisitTCFreshness,
           fn:function(done){syncVisitTCOnly({silent:true,onComplete:done});}}
       ];
       var extraDelay=0;
@@ -12594,7 +12696,12 @@ function syncVisitTCOnly(syncOpts){
           kontakSalesMajoo:row.kontakSalesMajoo,customerId:row.customerId,
           recordingEvidenceRecycle:row.recordingEvidenceRecycle,noteEvidenceRecycle:row.noteEvidenceRecycle,
           pernahMenggunakanMajoo:row.pernahMenggunakanMajoo,collectAlasanRecycle:row.collectAlasanRecycle,
-          linkRecording:row.linkRecording
+          linkRecording:row.linkRecording,
+          isian:normVisitIsian_(row.isian),
+          visitAt:Number(row.timestamp)||0,
+          joinPersis:!!(row.joinCode&&String(row.joinCode)===String(rec.id)),
+          aturanBaru:json.aturan==='tc2',
+          sumber:row.sumber||''
         };
         // 27 Agu (fix oscillation): Paid dicek DULUAN -- kalau case ini emang udah kebayar,
         // applyAutoTcResponse JANGAN dipanggil SAMA SEKALI (dulu keduanya dipanggil tiap sync,
