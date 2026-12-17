@@ -2191,6 +2191,8 @@ function computeComboTargetAchievement(target,period,agentName){
 // nggak nyentuh gate F1/F2 di atas).
 var MRR_PAKET_TIERS=['Starter Basic','Starter','Advance','Enterprise (Prime)','Prime Plus'];
 var MRR_PAKET_FIELD_MAP={'Starter Basic':'mrrTargetStarterBasic','Starter':'mrrTargetStarter','Advance':'mrrTargetAdvance','Enterprise (Prime)':'mrrTargetEnterprise','Prime Plus':'mrrTargetPrimePlus'};
+// MRR per paket (1 Des 2026, putusan Ubay; DIUBAH 17 Des 2026, putusan operator via Muthia): region CX = 'Ops', 'CX' atau '-' (setelah trim; '-' DIHITUNG CX per putusan operator 17 Des) atau tanpa field (cache pra-v50). Region kosong/lainnya (Self Onboard, Telesales, Metro, dst) TIDAK dihitung. Guard: bila baris dipakai < 20% dari total baris Financials bulan itu -> 'tidak diukur' (SEMENTARA, tinjau ulang dgn data Des), supaya drift label tampil sebagai TIDAK DIUKUR, bukan 0/N senyap.
+var MRR_REGION_MIN_RATIO_=0.2;
 function normalizePaketBucket(paketRaw,outletId,recsByOutletId){
   var p=(paketRaw||'').trim();
   if(p==='Basic')return'Starter Basic';
@@ -2237,7 +2239,7 @@ function computeMrrPerPaketActual(period,recs){
     if(prevIn&&!curIn)return;
     if(String(r.expiryDate||'')>String(prev.expiryDate||''))recsByOutletId[r.outletId]=r;
   });
-  var agg={};
+  var agg={},mrrUsed=0;
   MRR_PAKET_TIERS.forEach(function(t){agg[t]={rev:0,qty:0};});
   fin.data.forEach(function(f){
     // QA round 3 rev.2 (operator, 13 Jul): MRR per paket = region Ops/CX DOANG -- validasi angka
@@ -2247,13 +2249,18 @@ function computeMrrPerPaketActual(period,recs){
     // bikin angka 4-6% lebih tinggi dari sheet. Konsisten semantik lama: Ops/CX=CX, SO=SO, sisanya
     // Sales. Field `region` dari GAS v50; cache pra-v50 tanpa field itu -> f.region undefined LOLOS
     // (fallback perilaku lama, kebenerin sendiri begitu re-sync financials).
-    if(f.region!==undefined&&f.region!=='Ops'&&f.region!=='CX')return;
+    // 17 Des 2026 (putusan operator): region diterima = tanpa field (cache pra-v50), 'Ops', 'CX', '-' (setelah trim; '-' dihitung CX). Region kosong ('') dan region lain TIDAK diterima.
+    var rgM=f.region===undefined?undefined:String(f.region).trim();
+    if(rgM!==undefined&&rgM!=='Ops'&&rgM!=='CX'&&rgM!=='-')return;
+    mrrUsed++;
     var bucket=normalizePaketBucket(f.paket,f.outletId,recsByOutletId);
     if(bucket){agg[bucket].rev+=(f.netRevenue||0);agg[bucket].qty+=(f.skuQty||0);}
   });
+  // Guard rasio (putusan Ubay 1 Des): drift label region berikutnya tidak boleh menjadi 0/N diam-diam.
+  if(mrrUsed/fin.data.length<MRR_REGION_MIN_RATIO_)return{synced:false,byPaket:{},regionUnknown:true,used:mrrUsed,total:fin.data.length};
   var sums={};
   MRR_PAKET_TIERS.forEach(function(t){sums[t]=agg[t].qty>0?Math.round(agg[t].rev/agg[t].qty):0;});
-  return{synced:true,byPaket:sums};
+  return{synced:true,byPaket:sums,used:mrrUsed,total:fin.data.length};
 }
 // CLM-11 Fase C: Attach Rate per-agen -- formula v2 Opsi B PERSIS (numerator=semua deal upsell,
 // denominator=renewal count), cuma di-slice per orang lewat REUSE computePersonalBillingCount 2x
@@ -5148,12 +5155,15 @@ function computePerfTable_(period,recs,ctx){
   var natConv=computeMovingConversion(convBaseFilter(cohortRecs,'Hot'),period);
   var npsTeam=rows.reduce(function(a,r){return a+r.nps;},npsKeluar),paidTeam=rows.reduce(function(a,r){return a+r.paidCx;},paidKeluar);
   var mrrT=perfFindTeamTarget_(period,'mrr_per_paket');
-  var mrrInfo=null;
+  var mrrInfo=null,mrrUnmeasured=false;
   if(mrrT){
     try{
       var rm=computeTargetActual(mrrT,recs);
+      if(rm.synced===false){mrrUnmeasured=true;}// V2: tidak diukur (Financials kosong/region tak dikenal) -> team.mrr null, BUKAN 0/N
+      else{
       var withT=MRR_PAKET_TIERS.filter(function(t){return(rm.targets[t]||0)>0;});
       mrrInfo={achieved:withT.filter(function(t){return(rm.byPaket[t]||0)>=rm.targets[t];}).length,total:withT.length};
+      }
     }catch(e){mrrInfo=null;}
   }
   return{
@@ -5163,7 +5173,7 @@ function computePerfTable_(period,recs,ctx){
       renewalActual:ctx.renewalAch||0,renewalTarget:ctx.renewalTarget||null,
       upsellActual:ctx.upsellNat||0,upsellTarget:ctx.upsellTarget||null,
       convPct:natConv.actual||0,convMoving:natConv.moving||0,convTotal:natConv.total||0,
-      mrr:mrrInfo,nps:npsTeam,paidCx:paidTeam,npsPct:paidTeam?Math.round(npsTeam/paidTeam*100):0
+      mrr:mrrInfo,mrrUnmeasured:mrrUnmeasured?true:undefined,nps:npsTeam,paidCx:paidTeam,npsPct:paidTeam?Math.round(npsTeam/paidTeam*100):0
     },
     mapsTarget:ctx.mapsTarget||0,appsTarget:ctx.appsTarget||0,
     compCols:compTargets.map(function(t){return{key:t.metricKey,label:targetMetricMeta(t.metricKey).label.replace(/\s*\((SKU|Bundle|Combo)\)\s*$/,''),weight:(t.weight!=null?Number(t.weight):null),visible:!!t.visibleToAgent};}),
@@ -5198,7 +5208,7 @@ function perfTableHtml_(d,opts){
   var cards='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:10px">'
     +card('Renewal tim',fmtRpFull(t.renewalActual),rp==null?'target belum diset':('prorate <strong>'+rp+'%</strong> dari '+fmtRpFull(t.renewalTarget)),rp==null?'':col(rp>=100,rp>=70),cmp(lt&&lt.renewalActual,t.renewalActual,fmtRpFull,signRp))
     +card('Upsell nasional CLM+CC',fmtRpFull(t.upsellActual),up==null?'target belum diset':('prorate <strong>'+up+'%</strong> dari '+fmtRpFull(t.upsellTarget)),up==null?'':col(up>=100,up>=70),cmp(lt&&lt.upsellActual,t.upsellActual,fmtRpFull,signRp))
-    +card('MRR per paket (tim)',t.mrr?(t.mrr.achieved+' / '+t.mrr.total+' paket'):'—',t.mrr?'paket tercapai vs target':'target MRR belum diset',t.mrr&&t.mrr.total?col(t.mrr.achieved>=t.mrr.total,t.mrr.achieved>0):'')
+    +card('MRR per paket (tim)',t.mrr?(t.mrr.achieved+' / '+t.mrr.total+' paket'):'—',t.mrr?'paket tercapai vs target':(t.mrrUnmeasured?'TIDAK DIUKUR: Financials belum ada atau region tak dikenal':'target MRR belum diset'),t.mrr&&t.mrr.total?col(t.mrr.achieved>=t.mrr.total,t.mrr.achieved>0):'')
     +card('Konversi Hot (tim)',t.convPct+'%',t.convMoving+'/'+t.convTotal+' · target 80%',col(t.convPct>=80,t.convPct>=70),cmp(lt&&lt.convPct,t.convPct,function(x){return x+'%';},dPlain(' poin')))
     +card('NPS vs paid CX',t.npsPct+'%',t.nps+'/'+t.paidCx+' · target 80%',col(t.npsPct>=80,t.npsPct>=60),cmp(lt&&lt.npsPct,t.npsPct,function(x){return x+'%';},dPlain(' poin')))
     +'</div>';
@@ -6143,7 +6153,9 @@ function renderOverview(){
           var tgt=rMrr.targets[tierName]||0;
           var act=rMrr.byPaket[tierName]||0;
           var statusHtml;
-          if(tgt>0){
+          if(!rMrr.synced){
+            statusHtml='<span style="color:var(--tx3);font-size:10px">tak diukur</span>';
+          }else if(tgt>0){
             var ok=act>=tgt;
             statusHtml='<span class="badge '+(ok?'badge-grn':'badge-red')+'" style="font-size:9px">'+(ok?'tercapai':'underperform')+'</span>';
           }else{
@@ -6152,12 +6164,12 @@ function renderOverview(){
           return'<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-size:11px;padding:3px 0;border-bottom:1px solid var(--bdr)">'
             +'<span>'+tierName+'</span>'
             +'<span style="text-align:right;color:var(--tx3)">'+(tgt>0?fmtRpFull(tgt):'—')+'</span>'
-            +'<span style="text-align:right;font-weight:700">'+fmtRpFull(act)+'</span>'
+            +'<span style="text-align:right;font-weight:700">'+(rMrr.synced?fmtRpFull(act):'—')+'</span>'
             +'<span style="text-align:right;min-width:82px">'+statusHtml+'</span>'
             +'</div>';
         }).join('');
         var mrrHeadHtml='<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:8px;font-size:9px;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;padding-bottom:2px"><span>Paket</span><span style="text-align:right">Target</span><span style="text-align:right">Actual</span><span style="text-align:right;min-width:82px">Status</span></div>';
-        return'<div class="card"><div style="font-size:10px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">'+meta.label+scopeTag+'</div>'+mrrHeadHtml+mrrRowsHtml+(rMrr.synced?'':'<div style="font-size:11px;color:var(--tx3);margin-top:4px">Belum ada data financials bulan ini</div>')+'</div>';
+        return'<div class="card"><div style="font-size:10px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">'+meta.label+scopeTag+'</div>'+mrrHeadHtml+mrrRowsHtml+(rMrr.synced?'':'<div style="font-size:11px;color:var(--tx3);margin-top:4px">'+'TIDAK DIUKUR: Financials belum ada atau region tak dikenal'+'</div>')+'</div>';
       }
       // CLM-14: Combo Target -- render KHUSUS (badge per-komponen), selalu scope personal. Sama alasan
       // upsell_revenue_tier/mrr_per_paket di atas: bentuk hasil-nya bukan 1 angka actual/target polos,
