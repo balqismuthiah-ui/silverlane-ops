@@ -5274,7 +5274,8 @@ function perfTableHtml_(d,opts){
     +(opts.badgeHtml||'')+asOfHtml+cards+main+comp+'</div>';
 }
 // ── SNAPSHOT PERFORMA (Tahap 2, 16 Okt) -- simpan hasil tabel di atas ke GAS (tab PERFORMANCE_SNAPSHOT) ──────────
-// Kebijakan: FINAL dikunci TANGGAL 1 bulan berikutnya (pertama kali leader membuka dashboard pada tgl 1-3).
+// Kebijakan (14 Des, operator): FINAL TIDAK pernah dikunci otomatis. Leader menyetujui semua klaim bulan itu dulu, lalu menekan "Kunci final".
+// Selama bulan lalu belum dikunci, leader diingatkan sekali per hari (perfFinalRemind_).
 // Bulan lalu bisa diambil RETROAKTIF kapan saja (data SAAT INI, bukan per tgl 1) selama datanya ter-sync.
 var perfSnapList_=null,perfSnapBusy_=false;
 function perfPeriodKey_(abbr){return String(claimYearOf_(abbr))+String(MONTH_KEYS.indexOf(abbr)+1).padStart(2,'0');}
@@ -5417,13 +5418,18 @@ function perfSnapControlsHtml_(){
     opts+='<option value="'+MONTH_KEYS[oi]+'"'+(isCurOpt?' selected':'')+'>'+MONTH_KEYS[oi]+' '+String(oy).slice(2)+(isCurOpt?' (berjalan)':'')+'</option>';
   }
   return'<div class="card" style="margin-top:12px;padding:10px 14px">'
-    +'<div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:6px">📸 Snapshot performa <span style="font-weight:400;color:var(--tx3)">(angka beku; final dikunci tanggal 1 bulan berikutnya)</span></div>'
+    +'<div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:6px">📸 Snapshot performa <span style="font-weight:400;color:var(--tx3)">(angka beku; final dikunci leader lewat "Kunci final" sesudah klaim bulan itu disetujui)</span></div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
     +'<select id="perf-snap-period" style="font-size:12px;padding:4px 8px">'+opts+'</select>'
     +'<button type="button" class="btn btn-blu" style="padding:5px 12px;font-size:12px" onclick="perfSnapshotUI(false)">📸 Ambil snapshot</button>'
     +'<button type="button" class="btn btn-sec" style="padding:5px 12px;font-size:12px" onclick="perfSnapshotUI(true)" title="Hanya untuk bulan yang sudah berakhir. Tidak bisa ditimpa setelah dikunci.">🔒 Kunci final</button>'
     +'<button type="button" class="btn btn-sec" style="padding:5px 12px;font-size:12px" onclick="perfSnapLoadList_()">📂 Riwayat snapshot</button>'
     +'</div><div id="perf-snap-list" style="margin-top:8px"></div><div id="perf-snap-view" style="margin-top:8px"></div></div>';
+}
+// 18 Des 2026 (permintaan Ubay/Muthia): dua catatan wajib pada FINAL Desember 2026. Tampil di konfirmasi dan ikut tersimpan di kolom catatan snapshot (server memotong 300 karakter).
+function perfFinalCatatan_(period){
+  if(period!=='Dec'||claimYearOf_(period)!==2026)return '';
+  return 'Des26: respons mentah berubah sejak 17 Des 20:47 (Auto-TC Visit TC); region "-" dihitung CX (putusan operator 17 Des).';
 }
 function perfSnapshotUI(lockFinal){
   if(!Auth.isSuperior()||perfSnapBusy_)return;
@@ -5440,11 +5446,14 @@ function perfSnapshotUI(lockFinal){
     :('KUNCI FINAL '+period+' '+String(claimYearOf_(period)).slice(2)+'?\n\nSetelah dikunci, snapshot final tidak ditimpa lagi (koreksi hanya lewat langkah khusus). Angka diambil dari data saat ini.');
   if(lockFinal){var _chk=perfStoreReadyForFinal_(period);if(!_chk.ok)msg+='\n\nPERINGATAN: '+_chk.why+'. Server akan MENOLAK mengunci final dari data seperti ini; sync penuh dulu.';}
   if(missing)msg+='\n\nPERINGATAN: data renewal/upsell '+period+' belum ter-sync di browser ini — kolom revenue/ARPU/MRR akan kosong. Sync bulan itu dulu di Master & Assign kalau mau lengkap. Tetap lanjut?';
+  var catF=lockFinal?perfFinalCatatan_(period):'';
+  if(catF)msg+='\n\nCATATAN yang ikut tersimpan pada final ini:\n'+catF;
   if(!confirm(msg))return;
   perfSnapBusy_=true;toast('⏳ Menyimpan snapshot…',20000);
-  perfTakeSnapshot_(period,kind).then(function(res){
+  perfTakeSnapshot_(period,kind,catF?{note:catF}:undefined).then(function(res){
     if(res&&res.unchanged)toast('Final '+period+' '+String(claimYearOf_(period)).slice(2)+' sudah pernah dikunci ('+res.snapshotDate+') — tidak ditimpa.',6000);
     else toast('✓ Snapshot '+kind+' '+period+' '+String(claimYearOf_(period)).slice(2)+' tersimpan',4000);
+    if(kind==='FINAL'&&res&&(res.ok||res.unchanged))perfFinalRemindDone_(perfPeriodKey_(period));
     perfSnapLoadList_();
   }).catch(function(err){
     var m=String(err&&err.message||err);
@@ -5454,7 +5463,8 @@ function perfSnapshotUI(lockFinal){
       // Keputusan Ubay 22 Okt: jalan keluar SADAR bila satu sumber data bulan itu memang rusak. Hanya lewat tombol manual ini, alasan wajib, tersimpan Incomplete=Y + lencana.
       var why=prompt('Final '+period+' '+String(claimYearOf_(period)).slice(2)+' DITOLAK server karena data tidak lengkap di browser ini.\n\nSebaiknya sync penuh lalu coba lagi. Bila final HARUS dikunci dengan data tidak lengkap (mis. satu sumber data bulan itu memang rusak), tulis alasannya (min 10 karakter). Final akan ditandai "TIDAK LENGKAP" di Rapor dan tidak bisa ditimpa. Kosongkan/Batal untuk membatalkan.');
       if(why&&String(why).trim().length>=10){
-        return perfTakeSnapshot_(period,'FINAL',{acceptIncomplete:true,acceptReason:String(why).trim()}).then(function(res2){
+        return perfTakeSnapshot_(period,'FINAL',{acceptIncomplete:true,acceptReason:String(why).trim(),note:catF}).then(function(res2){
+          if(res2&&(res2.ok||res2.unchanged))perfFinalRemindDone_(perfPeriodKey_(period));
           toast(res2&&res2.unchanged?'Final '+period+' '+String(claimYearOf_(period)).slice(2)+' sudah pernah dikunci — tidak ditimpa.':'✓ Final '+period+' '+String(claimYearOf_(period)).slice(2)+' dikunci sebagai TIDAK LENGKAP (alasan tersimpan)',6000);
           perfSnapLoadList_();
         }).catch(function(e2){toast('Gagal mengunci final tidak lengkap: '+String(e2&&e2.message||e2),8000);});
@@ -5494,7 +5504,7 @@ function perfSnapView(key){
   _gasGet('perfSnapshot&key='+encodeURIComponent(key),60000).then(function(j){
     if(!j||!j.ok||!j.payload)throw new Error(j&&j.error||'snapshot kosong');
     var m=j.meta||{};
-    var late=m.final&&m.lateDays?' (terlambat '+m.lateDays+' hari dari tanggal 1)':'';
+    var late=m.final&&m.lateDays?' ('+m.lateDays+' hari setelah tanggal 1)':'';
     var badge='<div style="margin:6px 0 10px">'
       +(m.final?'<span class="badge badge-grn">🔒 Final, dikunci '+m.snapshotDate+late+'</span>'
                :'<span class="badge badge-gray">'+(PERF_KIND_LABEL_[m.kind]||m.kind)+' · diambil '+m.snapshotDate+'</span>')
@@ -5597,7 +5607,7 @@ function raporRenderBody_(){
   var m=cached.meta||meta,d=cached.payload;
   var asOf=d.dataAsOf&&d.dataAsOf.upsellTeam?new Date(d.dataAsOf.upsellTeam).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})+' WIB':null;
   var badge='<div style="margin:6px 0 10px">'
-    +(m.final?'<span class="badge badge-grn">🔒 Final, dikunci '+m.snapshotDate+(m.lateDays?' (terlambat '+m.lateDays+' hari dari tanggal 1)':'')+'</span> <span style="font-size:11px;color:var(--tx3)">tidak berubah lagi</span>'
+    +(m.final?'<span class="badge badge-grn">🔒 Final, dikunci '+m.snapshotDate+(m.lateDays?' ('+m.lateDays+' hari setelah tanggal 1)':'')+'</span> <span style="font-size:11px;color:var(--tx3)">tidak berubah lagi</span>'
              :'<span class="badge badge-gray">'+(PERF_KIND_LABEL_[m.kind]||m.kind)+' · diambil '+m.snapshotDate+'</span>'+(m.kind==='RETRO'?' <span style="font-size:11px;color:var(--tx3)">dihitung dari data saat diambil, bukan per tanggal 1</span>':''))
     +(m.incomplete?(m.final?' <span class="badge badge-red" title="'+String(m.note||'').replace(/"/g,'&quot;')+'">⚠ TIDAK LENGKAP</span>':' <span style="font-size:11px;color:var(--org)">⚠ data belum lengkap saat diambil</span>'):'')
     +(asOf?' <span style="font-size:11px;color:var(--tx3)">· data renewal/upsell per sync '+asOf+'</span>':'')+'</div>';
@@ -5639,45 +5649,61 @@ function raporDownloadCsv_(){
   document.body.appendChild(a);a.click();document.body.removeChild(a);
   setTimeout(function(){URL.revokeObjectURL(a.href);},2000);
 }
-// Otomatis (leader, sekali per hari): snapshot HARIAN bulan berjalan; pada tgl 1-3 juga KUNCI FINAL bulan lalu kalau
-// belum ada. Data belum siap (store belum ke-sync) -> coba lagi sampai 3x. Server idempotent (1 harian/hari; final 1x).
+// Otomatis (leader, sekali per hari): HANYA snapshot HARIAN bulan berjalan. Data belum siap -> coba lagi sampai 3x. Server idempotent (1 harian/hari).
 function perfAutoSnapshot_(attempt){
   attempt=attempt||0;
   try{
     if(!Auth.isLoggedIn()||!Auth.isSuperior())return;
     var today=perfWibToday_();
     var doneDaily=null;try{doneDaily=localStorage.getItem('clm_perf_auto');}catch(e){}
-    // 22 Okt (QA Ryry): bulan SEBELUMNYA dari jam perangkat (new Date().getMonth()) padahal tanggal dari WIB -> perangkat non-WIB di sekitar pergantian bulan bisa memilih bulan keliru.
-    var curIdx=parseInt(today.slice(5,7),10)-1,cur=MONTH_KEYS[curIdx];
-    var day=parseInt(today.slice(8,10),10);
-    // 22 Okt (review Ubay): FINAL punya jalur & penanda SENDIRI. Sebelumnya satu penanda harian ('clm_perf_auto') menutup juga percobaan FINAL, jadi browser yang
-    // belum sync penuh pada tgl 1 tidak mencoba lagi pada hari yang sama dan -- lebih buruk -- FINAL bisa dikunci dari Store parsial.
-    var prevAbbr=day<=3?MONTH_KEYS[(curIdx+11)%12]:null; // F0-1: Januari -> bulan lalu = Des tahun lalu (kunci tahun lewat perfPeriodKey_)
-    var finalOk=null;if(prevAbbr){try{finalOk=localStorage.getItem('clm_perf_final_ok_'+perfPeriodKey_(prevAbbr));}catch(e){}}
-    var wantFinal=!!prevAbbr&&!finalOk;
-    if(doneDaily===today&&!wantFinal)return;
-    var ready=(y27Blank_(cur)||UpsellTeamStore.getMonth(cur))&&(Store.get().records||[]).length; // F0-7B: DAILY 2027 ditahan, jadi store bulan 2027 tidak disyaratkan (FINAL bulan lalu tetap jalan)
+    var cur=MONTH_KEYS[parseInt(today.slice(5,7),10)-1];
+    if(doneDaily===today||y27Blank_(cur))return; // F0-7B: DAILY 2027 ditahan
+    var ready=UpsellTeamStore.getMonth(cur)&&(Store.get().records||[]).length;
     if(!ready){if(attempt<3)setTimeout(function(){perfAutoSnapshot_(attempt+1);},30000);return;}
-    var chain=(doneDaily===today||y27Blank_(cur))?Promise.resolve():perfTakeSnapshot_(cur,'DAILY',{note:'auto'}).then(function(){try{localStorage.setItem('clm_perf_auto',today);}catch(e){}});
-    chain.then(function(){
-      if(!wantFinal)return;
-      var chk=perfStoreReadyForFinal_(prevAbbr);
-      if(!chk.ok){
-        // JANGAN mengunci. Beri tahu leader sekali per hari per browser; coba lagi pada pembukaan berikutnya (tgl 1-3) setelah sync penuh.
-        var warned=null;try{warned=localStorage.getItem('clm_perf_final_warn');}catch(e){}
-        if(warned!==today){try{localStorage.setItem('clm_perf_final_warn',today);}catch(e){}
-          toast(chk.blank27?('Rapor '+prevAbbr+' '+claimYearOf_(prevAbbr)+' tidak dikunci otomatis: data 2027 belum tersedia di dashboard ini.'):('Rapor '+prevAbbr+' belum bisa dikunci otomatis: '+chk.why+'. Buka dari browser yang sudah sync penuh atau pakai "🔒 Kunci final" di Overview setelah sync.'),12000);}
-        return;
-      }
-      return _gasGet('perfSnapshots',60000).then(function(j){
-        var has=(j.data||[]).some(function(m){return m.period===perfPeriodKey_(prevAbbr)&&m.kind==='FINAL';});
-        if(has){try{localStorage.setItem('clm_perf_final_ok_'+perfPeriodKey_(prevAbbr),'1');}catch(e){}return;}
-        return perfTakeSnapshot_(prevAbbr,'FINAL',{note:'auto, dikunci tgl '+day}).then(function(res){
-          if(res&&(res.unchanged||res.ok)){try{localStorage.setItem('clm_perf_final_ok_'+perfPeriodKey_(prevAbbr),'1');}catch(e){}}
-        });
-      });
-    }).catch(function(err){try{console.warn('perfAutoSnapshot_ gagal',err);}catch(e){}});
+    perfTakeSnapshot_(cur,'DAILY',{note:'auto'}).then(function(){try{localStorage.setItem('clm_perf_auto',today);}catch(e){}})
+      .catch(function(err){try{console.warn('perfAutoSnapshot_ gagal',err);}catch(e){}});
   }catch(e){try{console.warn('perfAutoSnapshot_',e);}catch(e2){}}
+}
+// Pengingat kunci final (hanya leader). TIDAK mengunci apa pun. Muncul sampai ditutup; sesudah ditutup muncul lagi besok, sampai bulan lalu punya FINAL.
+var _perfRemindTimer=null;
+function perfFinalRemindHide_(){var el=document.getElementById('perf-final-remind');if(el&&el.parentNode)el.parentNode.removeChild(el);}
+function perfFinalRemindText_(abbr){
+  var nama=IDN_MONTHS_CLIENT[MONTH_KEYS.indexOf(abbr)]+' '+claimYearOf_(abbr);
+  return 'Rapor '+nama+' belum dikunci. Setujui semua klaim '+nama+' dulu, lalu buka Overview, pilih '+abbr+' di "📸 Snapshot performa", dan tekan "🔒 Kunci final".';
+}
+function perfFinalRemindShow_(abbr,pk){
+  perfFinalRemindHide_();
+  var el=document.createElement('div');el.id='perf-final-remind';
+  el.setAttribute('style','background:var(--org);color:#fff;padding:8px 12px;font-size:13px;font-weight:700;line-height:1.4;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap');
+  var teks=document.createElement('span');teks.textContent='🔒 '+perfFinalRemindText_(abbr);el.appendChild(teks);
+  var btn=document.createElement('button');btn.type='button';btn.className='btn btn-sec';btn.textContent='Tutup, ingatkan besok';
+  btn.setAttribute('style','padding:3px 10px;font-size:12px');
+  btn.onclick=function(){try{localStorage.setItem('clm_perf_final_remind',perfWibToday_()+'|'+pk);}catch(e){}perfFinalRemindHide_();};
+  el.appendChild(btn);
+  var host=document.getElementById('app');
+  if(host)host.insertBefore(el,host.firstChild);else document.body.insertBefore(el,document.body.firstChild);
+}
+function perfFinalRemindDone_(pk){try{localStorage.setItem('clm_perf_final_ok_'+pk,'1');}catch(e){}perfFinalRemindHide_();}
+function perfFinalRemind_(){
+  try{
+    if(!Auth.isLoggedIn()||!Auth.isSuperior()){perfFinalRemindHide_();return;}
+    var today=perfWibToday_();
+    var prev=MONTH_KEYS[(parseInt(today.slice(5,7),10)+10)%12]; // bulan lalu menurut WIB; Januari -> Des tahun lalu
+    if(y27Blank_(prev)){perfFinalRemindHide_();return;} // rapor 2027 belum bisa dikunci (server menolak): jangan menyuruh
+    var pk=perfPeriodKey_(prev);
+    var done=null,shut=null;try{done=localStorage.getItem('clm_perf_final_ok_'+pk);shut=localStorage.getItem('clm_perf_final_remind');}catch(e){}
+    if(done){perfFinalRemindHide_();return;}
+    if(shut===today+'|'+pk)return;
+    _gasGet('perfSnapshots',60000).then(function(j){
+      if(!j||!Array.isArray(j.data))return; // jawaban tidak dikenal: jangan menyimpulkan apa pun
+      if(j.data.some(function(m){return m.period===pk&&m.kind==='FINAL';})){perfFinalRemindDone_(pk);return;}
+      if(Auth.isLoggedIn()&&Auth.isSuperior())perfFinalRemindShow_(prev,pk);
+    }).catch(function(err){try{console.warn('perfFinalRemind_ gagal',err);}catch(e){}});
+  }catch(e){try{console.warn('perfFinalRemind_',e);}catch(e2){}}
+}
+function perfFinalRemindStart_(){
+  perfFinalRemind_();
+  if(!_perfRemindTimer)_perfRemindTimer=setInterval(perfFinalRemind_,3600000); // tab yang dibiarkan terbuka melewati tanggal 1
 }
 function renderOverview(){
   // 15 Okt: capaian NPS ikut klaim Engagement -- muat workorder sekali (leader; jangan loop kalau gagal).
@@ -9870,7 +9896,7 @@ function renderKlopos(){
     +'<em>Harian</em> = moving ÷ total lead yang jatuh tempo hari itu. <em>Kumulatif</em> = akumulasi dari tanggal 1 s.d. hari itu (rata-rata tertimbang; hari-1 punya bobot terbesar), '
     +'dan nilai di kolom <strong>Total = konversi bulan penuh</strong> (dasar target/insentif). '
     +'Di bulan berjalan kumulatif akan turun karena lead yang jatuh tempo belakangan belum matang; di bulan yang sudah selesai kurvanya cenderung datar. '
-    +'Angka masih bergerak (renewal telat ikut menambah moving) sampai di-lock tanggal 1 bulan berikutnya.'
+    +'Angka di tabel ini masih bisa bergerak (renewal telat ikut menambah moving). Angka beku ada di Rapor bulanan sesudah leader menekan "Kunci final".'
     +'</div></div>';
 }
 
@@ -13789,6 +13815,7 @@ function startApp(){
   setTimeout(syncGcWatchlist,jms(3200));
   // 16 Okt: snapshot performa otomatis (leader, 1x/hari) -- lihat perfAutoSnapshot_
   setTimeout(function(){perfAutoSnapshot_(0);},jms(12000));
+  setTimeout(perfFinalRemindStart_,jms(14000));
   // F0-6: penanda versi di footer + pemeriksa pergantian tahun (klien murni).
   try{var bidEl=document.getElementById('build-id-footer');if(bidEl)bidEl.textContent='Versi '+F0_BUILD_ID_;}catch(eBid){}
   startYearRolloverWatch_();
