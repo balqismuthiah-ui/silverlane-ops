@@ -1451,7 +1451,7 @@ function computeHardwareEvidenceApprovedCount(recs,agentName){
 // nge-cancel atau nambah 'achieved' -- begitu true, TETAP true apa pun kombinasi bukti berikutnya.
 function computeHardwareTabletGate(period,recs,agentName){
   var billing=computeTabletBillingCount(period,agentName);
-  var evidenceCount=computeHardwareEvidenceApprovedCount(recs,agentName);
+  var evidenceCount=y27Blank_(period)?0:computeHardwareEvidenceApprovedCount(recs,agentName);
   var achieved=billing.actual>0||evidenceCount>0;
   var source=(billing.actual>0&&evidenceCount>0)?'both':(billing.actual>0?'billing':(evidenceCount>0?'evidence':'none'));
   return{achieved:achieved,billingCount:billing.actual,evidenceCount:evidenceCount,source:source,synced:billing.synced};
@@ -1635,10 +1635,10 @@ function computeMyJourneyPersonal(agentName,granularity,periodSel,year,terminMap
   // ada dip aneh pas Aug. Fix: UpsellTeamStore CUMA valid buat year 2026 (satu-satunya tahun yang
   // punya raw-sync UI) -- tahun lain SELALU 100% dari MyJourneySummaryStore, nggak pernah dianggap
   // "synced" via store 2026-only ini.
-  var syncedMonths=year==='2026'?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m);}):[];
+  var syncedMonths=myJourneyRawYear_(year)?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m,+year);}):[];
   var renewalRows=[],upsellRows=[];
   syncedMonths.forEach(function(m){
-    var fin=UpsellTeamStore.getMonth(m);
+    var fin=UpsellTeamStore.getMonth(m,+year);
     (fin.renewalsRaw||[]).forEach(function(r){
       if(matchAgentFuzzy(r.creatorName,agents)===agentName&&myJourneyRowInPeriod(r,granularity,periodSel,year))renewalRows.push(r);
     });
@@ -1727,12 +1727,14 @@ function computeMyJourneyPersonal(agentName,granularity,periodSel,year,terminMap
     return{bucket:t,count:p.count,revenue:p.revenue,arpu:p.count?Math.round(p.revenue/p.count):0};
   }).sort(function(a,b){return b.count-a.count;});
   var topPaket=paketBreakdown.length&&paketBreakdown[0].count?paketBreakdown[0]:null;
+  var noPaket=myJourneyNoPaket_(year);
+  if(noPaket){mrr=0;mrrRevSum=0;mrrMonthsSum=0;mrrExcluded=0;paketBreakdown=[];topPaket=null;paketExcluded=0;}
   return{
     agentName:agentName,
-    renewal:{totalRevenue:totalRevenue,mrr:mrr,mrrRevSum:mrrRevSum,mrrMonthsSum:mrrMonthsSum,mrrExcluded:mrrExcluded,arpu:arpu,dealCount:dealCount,userCount:renewalUserCount},
+    renewal:{mrrBlank27:noPaket,totalRevenue:totalRevenue,mrr:mrr,mrrRevSum:mrrRevSum,mrrMonthsSum:mrrMonthsSum,mrrExcluded:mrrExcluded,arpu:arpu,dealCount:dealCount,userCount:renewalUserCount},
     upsell:{totalRevenue:upsellTotalRevenue,userCount:upsellUserCount,rate:upsellRate,groups:upsellGroups},
     totalRevenueCombined:totalRevenue+upsellTotalRevenue,
-    paket:{breakdown:paketBreakdown,excluded:paketExcluded,top:topPaket},
+    paket:{breakdown:paketBreakdown,excluded:paketExcluded,top:topPaket,blank27:noPaket},
     sync:{relevantMonths:relevantMonths,syncedMonths:syncedMonths,summaryOnlyMonths:summaryOnlyMonths,missingMonths:relevantMonths.filter(function(m){return syncedMonths.indexOf(m)<0&&summaryOnlyMonths.indexOf(m)<0;})}
   };
 }
@@ -1742,6 +1744,11 @@ function computeMyJourneyPersonal(agentName,granularity,periodSel,year,terminMap
 // fallback-nya). Field yg disimpen SENGAJA angka mentah yg masih bisa dijumlah (mrrRevSum/mrrMonthsSum
 // terpisah, BUKAN mrr yg udah dibagi) -- biar pas digabung lintas-bulan di computeMyJourneyPersonal
 // (granularity 'year'), hasilnya tetep matematis benar (rasio-dari-total, bukan rata-rata-dari-rasio).
+// Pilihan tahun My Journey: tahun WIB berjalan turun sampai 2025 (selama 2026: ['2026','2025'] seperti dulu).
+function myJourneyYears_(){var out=[];for(var y=Math.max(2026,wibNow_().year);y>=2025;y--)out.push(String(y));return out;}
+function myJourneyRawYear_(year){return year==='2026'||+year>=2027;}
+// Termin & paket hanya ada di record kasus 2026.
+function myJourneyNoPaket_(year){return +year>=2027;}
 function myJourneyComputeAndCacheSummary(month,year){
   var terminMap=myJourneyOutletTerminMap();
   var recsByOutletId=myJourneyRecsByOutletId();
@@ -1788,10 +1795,10 @@ function computeMyJourneyTeamTotal(granularity,periodSel,year){
   // ada dip aneh pas Aug. Fix: UpsellTeamStore CUMA valid buat year 2026 (satu-satunya tahun yang
   // punya raw-sync UI) -- tahun lain SELALU 100% dari MyJourneySummaryStore, nggak pernah dianggap
   // "synced" via store 2026-only ini.
-  var syncedMonths=year==='2026'?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m);}):[];
+  var syncedMonths=myJourneyRawYear_(year)?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m,+year);}):[];
   var totalRevenueRenewal=0,totalRevenueUpsell=0;
   syncedMonths.forEach(function(m){
-    var fin=UpsellTeamStore.getMonth(m);
+    var fin=UpsellTeamStore.getMonth(m,+year);
     (fin.renewalsRaw||[]).forEach(function(r){
       if(myJourneyRowInPeriod(r,granularity,periodSel,year)&&matchAgentFuzzy(r.creatorName,agents))totalRevenueRenewal+=r.subtotal;
     });
@@ -1822,6 +1829,7 @@ function computeMyJourneyTeamTotal(granularity,periodSel,year){
 // persis kayak computeMyJourneyTeamTotal (cuma row yg matchAgentFuzzy-nya kenal agen, biar konsisten
 // sama total tim yg lain), atribusi paket pakai join SAMA persis kayak versi personal di atas.
 function computeMyJourneyTeamPaketBreakdown(granularity,periodSel,year,recsByOutletId){
+  if(myJourneyNoPaket_(year))return{breakdown:[],excluded:0,blank27:true};
   recsByOutletId=recsByOutletId||myJourneyRecsByOutletId();
   var agents=AgentsConfig.getAll().filter(function(a){return a.role==='agent';});
   var relevantMonths=myJourneyMonthsForPeriod(granularity,periodSel);
@@ -1834,11 +1842,11 @@ function computeMyJourneyTeamPaketBreakdown(granularity,periodSel,year,recsByOut
   // ada dip aneh pas Aug. Fix: UpsellTeamStore CUMA valid buat year 2026 (satu-satunya tahun yang
   // punya raw-sync UI) -- tahun lain SELALU 100% dari MyJourneySummaryStore, nggak pernah dianggap
   // "synced" via store 2026-only ini.
-  var syncedMonths=year==='2026'?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m);}):[];
+  var syncedMonths=myJourneyRawYear_(year)?relevantMonths.filter(function(m){return!!UpsellTeamStore.getMonth(m,+year);}):[];
   var paketMap={};MRR_PAKET_TIERS.forEach(function(t){paketMap[t]={bucket:t,count:0,revenue:0};});
   var excluded=0;
   syncedMonths.forEach(function(m){
-    var fin=UpsellTeamStore.getMonth(m);
+    var fin=UpsellTeamStore.getMonth(m,+year);
     (fin.renewalsRaw||[]).forEach(function(r){
       if(!myJourneyRowInPeriod(r,granularity,periodSel,year)||!matchAgentFuzzy(r.creatorName,agents))return;
       var rec=recsByOutletId[r.outletId];
@@ -1882,7 +1890,7 @@ function myJourneySeriesForChart(agentName,granularity,periodSel,year){
       // ('Aug') SELALU balikin data 2026 (bulan berjalan, selalu ke-sync) walau chart yang di-render
       // itu tahun lain. Row-nya kefilter abis di bawah (year beda), hasilnya dip 0 palsu TEPAT di
       // bulan yang namanya sama kayak bulan berjalan sekarang -- persis simtom yang dilaporkan.
-      var fin=year==='2026'?UpsellTeamStore.getMonth(m):null;
+      var fin=myJourneyRawYear_(year)?UpsellTeamStore.getMonth(m,+year):null;
       var rSum=0,uSum=0;
       if(fin){
         (fin.renewalsRaw||[]).forEach(function(r){if(isMatch(r.creatorName)&&localDateStr(r.paidDate).slice(0,4)===String(year))rSum+=r.subtotal;});
@@ -1919,7 +1927,7 @@ function myJourneySeriesForChart(agentName,granularity,periodSel,year){
     // MyJourneySummaryStore (server nggak nyediain granularitas harian), jadi tahun selain 2026 emang
     // apa adanya kosong (0 jujur), TAPI JANGAN sampe kesenggol data 2026 yang kebetulan nama bulannya
     // sama (row-nya bakal ke-skip krn tanggal beda, tapi lebih bersih dieksplisitkan daripada implisit).
-    var fin=year==='2026'?UpsellTeamStore.getMonth(m):null;
+    var fin=myJourneyRawYear_(year)?UpsellTeamStore.getMonth(m,+year):null;
     if(!fin)return;
     (fin.renewalsRaw||[]).forEach(function(r){
       if(!isMatch(r.creatorName))return;
@@ -2108,7 +2116,7 @@ function computeBundleAchievement(bundleKey,period,recs,agentName){
         outlets[oid]=true;
       });
     }
-    (recs||[]).forEach(function(r){
+    (y27Blank_(period)?[]:(recs||[])).forEach(function(r){
       if(upsellApprovedCount(r,'hardware',agentName)<=0)return;
       var base=(r.outletId!=null&&String(r.outletId).trim()!=='')?r.outletId:r.id;
       var key=(base!=null&&String(base).trim()!=='')?('o:'+base):('e:'+(seq++));
@@ -2127,6 +2135,7 @@ function computeBundleAchievement(bundleKey,period,recs,agentName){
 // kasus ini -- JOIN by outletId ke UpsellTeamStore.renewalsRaw (tab Renewal sheet), REUSE
 // matchAgentFuzzy (pola join SAMA PERSIS My Journey myJourneyRecsByOutletId, bukan mekanisme baru).
 function computeKloposUpgradeCount(targetTier,period,agentName){
+  if(y27Blank_(period))return 0; // record kasus belum dibedakan per tahun; tanpa ini upgrade Jan 2026 terhitung untuk Jan 2027
   var d=Store.get();
   var matchStr=targetTier+' upgrade';
   // 13 Agu fix: basis periode diganti dari cohortMonths (siklus expiry-renewal case, BUKAN kapan
@@ -3464,6 +3473,25 @@ function isBulananViewOnly(r,isSup){
 // lokal, balik ke status "belum sync" -- ke-cover UI existing kayak strip "X/N bulan tersync" di My
 // Journey / null-guard "belum ada data" di Overview) DAKASIH TAU sinyal error kayak lama, bukan malah
 // nge-block sync bulan baru yg justru lagi dibutuhin.
+// Kunci cache revenue: bulan 2026 tetap nama bulan (cache lama terpakai, Des 2026 identik); 2027 ke atas 'YYYY-Mon'.
+function revKey_(month,year){var y=year||claimYearOf_(month);return y<=2026?month:y+'-'+month;}
+function revKeyOrd_(k){var p=String(k).split('-');return p.length===2?(+p[0])*12+MONTH_KEYS.indexOf(p[1]):2026*12+MONTH_KEYS.indexOf(p[0]);}
+// Hanya Upsell Tim yang dibaca dengan tahun 2026 eksplisit (My Journey), dan hanya ia yang membawa syncedAt.
+function revTrust_(month,k,v){
+  if(!v)return null;
+  if(k!==month||claimYearOf_(month)===2026)return v;
+  var t=Date.parse(v.syncedAt||'');if(isNaN(t))return v; // tanpa cap = disimpan sebelum 16 Okt 2026
+  var d=new Date(t+25200000); // WIB
+  return d.getUTCFullYear()*12+d.getUTCMonth()<2027*12+MONTH_KEYS.indexOf(month)?v:null;
+}
+// '' = respons boleh disimpan. Server lama tidak mengirim 'year': diterima untuk 2026 (perilaku lama), ditolak untuk 2027+ (mencegah data 2026 tersimpan sebagai 2027).
+function revYearError_(json,want){
+  if(json&&json.error)return String(json.error);
+  var got=json?json.year:undefined;
+  if(want>=2027&&String(got)!==String(want))return 'data '+want+' belum bisa diambil (server belum diperbarui atau tab sumber kosong)';
+  if(got!==undefined&&got!==null&&String(got)!==String(want))return 'tahun respons '+got+' bukan '+want;
+  return '';
+}
 function storageSetMonthWithEviction(key,allData,keepMonth,onEvict){
   try{localStorage.setItem(key,JSON.stringify(allData));return true;}
   catch(e){
@@ -3473,9 +3501,9 @@ function storageSetMonthWithEviction(key,allData,keepMonth,onEvict){
     // selalu lebih tua dari yang udah ke-cache (Aug/Jul), jadi Aug/Jul (yang lebih relevan, baru aja
     // disync) yang keusir demi nyimpen Jun yang lebih lama. Sekarang: CUMA evict bulan yang beneran
     // lebih LAMA dari keepMonth -- jangan pernah korbanin bulan yang lebih baru dari yang lagi ditulis.
-    var keepIdx=MONTH_KEYS.indexOf(keepMonth);
+    var keepKnown=MONTH_KEYS.indexOf(String(keepMonth).split('-').pop())>=0;
     var months=Object.keys(allData).filter(function(m){return m!==keepMonth;});
-    var olderCandidates=keepIdx<0?months:months.filter(function(m){return MONTH_KEYS.indexOf(m)<keepIdx;});
+    var olderCandidates=keepKnown?months.filter(function(m){return revKeyOrd_(m)<revKeyOrd_(keepMonth);}):months;
     if(!olderCandidates.length){
       // Nggak ada kandidat yang lebih lama buat dikorbanin (keepMonth sendiri yang paling lama, atau
       // storage tetap penuh biarpun cuma nyisain bulan2 yang lebih baru) -- daripada ngehapus yang
@@ -3483,7 +3511,7 @@ function storageSetMonthWithEviction(key,allData,keepMonth,onEvict){
       // (caller pegang payload-nya di memory), cuma nggak persist ke localStorage buat next reload.
       return false;
     }
-    olderCandidates.sort(function(a,b){return MONTH_KEYS.indexOf(a)-MONTH_KEYS.indexOf(b);});
+    olderCandidates.sort(function(a,b){return revKeyOrd_(a)-revKeyOrd_(b);});
     var evicted=olderCandidates[0];
     delete allData[evicted];
     // 20 Agu (operator): eviction SEBELUMNYA senyap total -- bulan lama ilang dari cache tanpa jejak,
@@ -3508,15 +3536,16 @@ var FinancialsStore={
   // baca dari localStorage yang gagal ke-tulis, bukan dari payload fresh yang baru aja diterima.
   _mem:{},
   getAll:function(){try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{};}catch(e){return{};}},
-  setMonth:function(month,payload){
-    this._mem[month]=payload; // SELALU update in-memory duluan, apapun hasil persist localStorage-nya
-    var all=this.getAll();all[month]=payload;
+  setMonth:function(month,payload,year){
+    var k=revKey_(month,year);
+    this._mem[k]=payload; // SELALU update in-memory duluan, apapun hasil persist localStorage-nya
+    var all=this.getAll();all[k]=payload;
     var evictedMonths=[];
-    var ok=storageSetMonthWithEviction(this.KEY,all,month,function(m){evictedMonths.push(m);});
+    var ok=storageSetMonthWithEviction(this.KEY,all,k,function(m){evictedMonths.push(m);});
     if(!ok)toast('⚠ Storage lokal penuh — data Financials '+month+' TIDAK disimpan (tetap tampil sesi ini) biar bulan yang lebih baru nggak ke-korbanin. Sync bulan lama terakhir kalau memang perlu.',6000);
     else if(evictedMonths.length)toast('⚠ Storage lokal penuh — data Financials bulan '+evictedMonths.join(', ')+' otomatis kehapus dari cache biar '+month+' muat. Perlu di-sync ulang kalau masih dibutuhin.',7000);
   },
-  getMonth:function(month){if(y27Blank_(month))return null;return this._mem[month]||this.getAll()[month]||null;} // D4: bulan 2027 selalu null (kunci nama-bulan tidak dibedakan per tahun)
+  getMonth:function(month,year){var k=revKey_(month,year);return this._mem[k]||this.getAll()[k]||null;} // kunci bertahun (revKey_)
 };
 
 // CLM-10 §3: Multi-team Upsell Tracker (RENEWAL & UPSELL 2026, GAS ?action=upsellteam) — ganti
@@ -3530,15 +3559,16 @@ var UpsellTeamStore={
   // 11 Agu di bawah) -- paling gampang nabrak quota localStorage begitu histori numpuk banyak bulan.
   _mem:{},
   getAll:function(){try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{};}catch(e){return{};}},
-  setMonth:function(month,payload){
-    this._mem[month]=payload;
-    var all=this.getAll();all[month]=payload;
+  setMonth:function(month,payload,year){
+    var k=revKey_(month,year);
+    this._mem[k]=payload;
+    var all=this.getAll();all[k]=payload;
     var evictedMonths=[];
-    var ok=storageSetMonthWithEviction(this.KEY,all,month,function(m){evictedMonths.push(m);});
+    var ok=storageSetMonthWithEviction(this.KEY,all,k,function(m){evictedMonths.push(m);});
     if(!ok)toast('⚠ Storage lokal penuh — data Upsell Tim '+month+' TIDAK disimpan (tetap tampil sesi ini) biar bulan yang lebih baru nggak ke-korbanin. Sync bulan lama terakhir kalau memang perlu.',6000);
     else if(evictedMonths.length)toast('⚠ Storage lokal penuh — data Upsell Tim bulan '+evictedMonths.join(', ')+' otomatis kehapus dari cache biar '+month+' muat. Perlu di-sync ulang kalau masih dibutuhin.',7000);
   },
-  getMonth:function(month){if(y27Blank_(month))return null;return this._mem[month]||this.getAll()[month]||null;} // D4: bulan 2027 selalu null (kunci nama-bulan tidak dibedakan per tahun)
+  getMonth:function(month,year){var k=revKey_(month,year);return revTrust_(month,k,this._mem[k]||this.getAll()[k]);} // kunci bertahun (revKey_)
 };
 
 // 11 Agu (operator, opsi 3 dari 3 pilihan atas insiden localStorage penuh -- lihat komentar
@@ -3598,11 +3628,12 @@ function syncMyJourneySummaryFromServer(year,silent){
 var DailyViewCompareStore={
   KEY:'klopos_dailyview_compare_v1',
   getAll:function(){try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{};}catch(e){return{};}},
-  setMonth:function(month,payload){var all=this.getAll();all[month]=payload;localStorage.setItem(this.KEY,JSON.stringify(all));},
-  getMonth:function(month){if(y27Blank_(month))return null;return this.getAll()[month]||null;} // D4
+  setMonth:function(month,payload,year){var all=this.getAll();all[revKey_(month,year)]=payload;localStorage.setItem(this.KEY,JSON.stringify(all));},
+  getMonth:function(month,year){return this.getAll()[revKey_(month,year)]||null;}
 };
 function syncDailyViewCompareFromServer(month,silent){
-  var url=GAS_URL+'?action=daily_summary&month='+encodeURIComponent(month)+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now(); // 23 Sep: cache-bust, sama bug class 4 Agu
+  var want=claimYearOf_(month); // tahun dikunci saat permintaan dikirim
+  var url=GAS_URL+'?action=daily_summary&month='+encodeURIComponent(month)+'&year='+want+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now(); // 23 Sep: cache-bust, sama bug class 4 Agu
   var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
   var timer=ctrl?setTimeout(function(){ctrl.abort();},60000):null; // ringan (1 bulan, nol join KLOPOS) -- 60dtk cukup, beda dari myjourney_summary
   var opts={method:'GET'};if(ctrl)opts.signal=ctrl.signal;
@@ -3610,9 +3641,9 @@ function syncDailyViewCompareFromServer(month,silent){
     .then(function(r){if(timer)clearTimeout(timer);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(json){
       if(json&&json.error==='unauthorized'){confirmUnauthorizedThenLogout();throw new Error('unauthorized');}
-      if(json&&json.error)throw new Error(json.error);
-      DailyViewCompareStore.setMonth(month,{daysInMonth:json.daysInMonth,renewal:json.renewal,upsell:json.upsell});
-      if(!silent)toast('Daily View '+month+' 26 (pembanding) tersinkron',4000);
+      var yErr=revYearError_(json,want);if(yErr)throw new Error(yErr);
+      DailyViewCompareStore.setMonth(month,{daysInMonth:json.daysInMonth,renewal:json.renewal,upsell:json.upsell},want);
+      if(!silent)toast('Daily View '+month+' '+String(want).slice(2)+' (pembanding) tersinkron',4000);
       return true;
     }).catch(function(err){
       if(timer)clearTimeout(timer);
@@ -4192,7 +4223,7 @@ var myJourneyGranularity='month'; // 'day'|'week'|'month'|'year'
 var myJourneyDaySel=localDateStr(new Date());
 var myJourneyWeekAnchor=localDateStr(new Date()); // tanggal apa aja dalam minggu target, Senin-Minggu dihitung dari sini
 var myJourneyMonthSel=MONTH_KEYS[new Date().getMonth()];
-var myJourneyYearSel='2026'; // param, bukan magic-string ditebar -- gampang extend pas ada data 2024/2025
+var myJourneyYearSel=String(Math.max(2026,new Date(Date.now()+7*3600000).getUTCFullYear())); // param, bukan magic-string ditebar -- gampang extend pas ada data 2024/2025
 var myJourneySelectedAgent=null; // leader-only: null=leaderboard, nama=drill-in ke 1 agen
 var myJourneyYoyCompare=false; // 29 Agu: checkbox "Bandingkan ke 2025 (YoY)" di chart Tahunan 2026, default OFF (request operator)
 var myJourneySummaryAutoSyncInFlight={}; // 27 Agu: guard nyegah 2 fetch bersamaan buat tahun yang sama (renderMyJourney)
@@ -5143,6 +5174,7 @@ function computePerfTable_(period,recs,ctx){
       renewalRev:ren.revenue||0,renewalSynced:!!ren.synced,
       upsellRev:ups.actual||0,upsellSynced:!!ups.synced,
       convMoving:conv.moving||0,convTotal:conv.total||0,convPct:conv.actual||0,
+      convBlank27:!!conv.blank27,mrrBlank27:!!(mj&&mj.renewal.mrrBlank27),
       mrr:mj?mj.renewal.mrr:0,mrrRevSum:mj?mj.renewal.mrrRevSum:0,
       arpu:arpu.arpu||0,arpuSynced:!!arpu.synced,
       maps:maps,apps:apps,
@@ -5171,7 +5203,8 @@ function computePerfTable_(period,recs,ctx){
   var npsTeam=rows.reduce(function(a,r){return a+r.nps;},npsKeluar),paidTeam=rows.reduce(function(a,r){return a+r.paidCx;},paidKeluar);
   var mrrT=perfFindTeamTarget_(period,'mrr_per_paket');
   var mrrInfo=null,mrrUnmeasured=false;
-  if(mrrT){
+  if(y27Blank_(period))mrrInfo={blank27:true};
+  else if(mrrT){
     try{
       var rm=computeTargetActual(mrrT,recs);
       if(rm.synced===false){mrrUnmeasured=true;}// V2: tidak diukur (Financials kosong/region tak dikenal) -> team.mrr null, BUKAN 0/N
@@ -5187,7 +5220,7 @@ function computePerfTable_(period,recs,ctx){
     team:{
       renewalActual:ctx.renewalAch||0,renewalTarget:ctx.renewalTarget||null,
       upsellActual:ctx.upsellNat||0,upsellTarget:ctx.upsellTarget||null,
-      convPct:natConv.actual||0,convMoving:natConv.moving||0,convTotal:natConv.total||0,
+      convBlank27:!!natConv.blank27,convPct:natConv.actual||0,convMoving:natConv.moving||0,convTotal:natConv.total||0,
       mrr:mrrInfo,mrrUnmeasured:mrrUnmeasured?true:undefined,nps:npsTeam,paidCx:paidTeam,npsPct:paidTeam?Math.round(npsTeam/paidTeam*100):0
     },
     mapsTarget:ctx.mapsTarget||0,appsTarget:ctx.appsTarget||0,
@@ -5223,8 +5256,8 @@ function perfTableHtml_(d,opts){
   var cards='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:10px">'
     +card('Renewal tim',fmtRpFull(t.renewalActual),rp==null?'target belum diset':('prorate <strong>'+rp+'%</strong> dari '+fmtRpFull(t.renewalTarget)),rp==null?'':col(rp>=100,rp>=70),cmp(lt&&lt.renewalActual,t.renewalActual,fmtRpFull,signRp))
     +card('Upsell nasional CLM+CC',fmtRpFull(t.upsellActual),up==null?'target belum diset':('prorate <strong>'+up+'%</strong> dari '+fmtRpFull(t.upsellTarget)),up==null?'':col(up>=100,up>=70),cmp(lt&&lt.upsellActual,t.upsellActual,fmtRpFull,signRp))
-    +card('MRR per paket (tim)',t.mrr?(t.mrr.achieved+' / '+t.mrr.total+' paket'):'—',t.mrr?'paket tercapai vs target':(t.mrrUnmeasured?'TIDAK DIUKUR: Financials belum ada atau region tak dikenal':'target MRR belum diset'),t.mrr&&t.mrr.total?col(t.mrr.achieved>=t.mrr.total,t.mrr.achieved>0):'')
-    +card('Konversi Hot (tim)',t.convPct+'%',t.convMoving+'/'+t.convTotal+' · target 80%',col(t.convPct>=80,t.convPct>=70),cmp(lt&&lt.convPct,t.convPct,function(x){return x+'%';},dPlain(' poin')))
+    +card('MRR per paket (tim)',t.mrr&&!t.mrr.blank27?(t.mrr.achieved+' / '+t.mrr.total+' paket'):'—',t.mrr?(t.mrr.blank27?'belum tersedia untuk 2027':'paket tercapai vs target'):(t.mrrUnmeasured?'TIDAK DIUKUR: Financials belum ada atau region tak dikenal':'target MRR belum diset'),t.mrr&&t.mrr.total?col(t.mrr.achieved>=t.mrr.total,t.mrr.achieved>0):'')
+    +card('Konversi Hot (tim)',t.convBlank27?'—':t.convPct+'%',t.convBlank27?'belum tersedia untuk 2027':t.convMoving+'/'+t.convTotal+' · target 80%',t.convBlank27?'':col(t.convPct>=80,t.convPct>=70),cmp(lt&&lt.convPct,t.convPct,function(x){return x+'%';},dPlain(' poin')))
     +card('NPS vs paid CX',t.npsPct+'%',t.nps+'/'+t.paidCx+' · target 80%',col(t.npsPct>=80,t.npsPct>=60),cmp(lt&&lt.npsPct,t.npsPct,function(x){return x+'%';},dPlain(' poin')))
     +'</div>';
   function tdShare(v){return'<div style="font-size:10px;color:var(--tx3)">'+v+'% tim</div>';}
@@ -5241,7 +5274,7 @@ function perfTableHtml_(d,opts){
       +'<td style="text-align:right">'+(a.renewalSynced?fmtRpFull(a.renewalRev)+tdShare(a.renewalShare):'—')+cmp(la&&la.renewalRev,a.renewalRev,fmtRpFull,signRp)+'</td>'
       +'<td style="text-align:right;color:'+upC+';font-weight:700">'+(a.upsellSynced?fmtRpFull(a.upsellRev)+tdShare(a.upsellShare):'—')+cmp(la&&la.upsellRev,a.upsellRev,fmtRpFull,signRp)+'</td>'
       +'<td style="text-align:right;color:'+skorClr+';font-weight:700" title="Jumlah bobot komponen yang tercapai">'+skorTxt+'</td>'
-      +'<td style="text-align:right;color:'+col(a.convPct>=80,a.convPct>=70)+';font-weight:700">'+a.convPct+'%<div style="font-size:10px;color:var(--tx3);font-weight:400">'+a.convMoving+'/'+a.convTotal+'</div>'+cmp(la&&la.convPct,a.convPct,function(x){return x+'%';},dPlain(' poin'))+'</td>'
+      +'<td style="text-align:right;color:'+(a.convBlank27?'var(--tx3)':col(a.convPct>=80,a.convPct>=70))+';font-weight:700">'+(a.convBlank27?'—':a.convPct+'%<div style="font-size:10px;color:var(--tx3);font-weight:400">'+a.convMoving+'/'+a.convTotal+'</div>')+cmp(la&&la.convPct,a.convPct,function(x){return x+'%';},dPlain(' poin'))+'</td>'
       +'<td style="text-align:right">'+(a.mrr?fmtRpFull(a.mrr)+tdShare(a.mrrShare):'—')+'</td>'
       +'<td style="text-align:right;color:'+(a.arpuSynced?(a.arpu>=1500000?'var(--grn)':'var(--red)'):'var(--tx3)')+'">'+(a.arpuSynced?fmtRpFull(a.arpu):'—')+'</td>'
       +'<td style="text-align:right;color:'+col(a.maps>=d.mapsTarget&&d.mapsTarget>0,a.maps>0)+'">'+a.maps+' / '+d.mapsTarget+cmp(la&&la.maps,a.maps,String,dPlain(''))+'</td>'
@@ -5385,7 +5418,7 @@ function f6UpsellRejected_(err,payload){
 // F0-4b/F0-7B (putusan Ubay D1-D2): periode (singkatan bulan) yang jatuh di tahun >= 2027 menurut claimYearOf_ (satu penentu tahun, WIB). Selalu false untuk bulan 2026 (lantai 2026).
 // F0-6 (putusan Ubay 29 Nov): penanda versi kecil di footer + pemeriksa pergantian tahun murni-klien (tanpa jaringan, TANPA auto-reload: reload paksa bisa membuang isian leader).
 // F0_BUILD_ID_ = tanggal kandidat + sha pendek DASAR (v3b); sha berkas sendiri tidak bisa tertanam di dalam berkas itu. Diperbarui saat kandidat final.
-var F0_BUILD_ID_='F0 · 2026-11-29 · dasar 42f8250b';
+var F0_BUILD_ID_='F0 · 2026-12-23 · dasar b6fd19f5';
 var YEAR_ROLLOVER_TEXT_='Tahun berganti: muat ulang halaman (Ctrl+Shift+R) agar tampilan memakai tahun yang benar.';
 function wibYearAt_(ms){return new Date(ms+7*3600000).getUTCFullYear();}
 // Murni (bisa diuji dengan waktu simulasi): true bila tahun WIB pada waktu nowMs berbeda dari tahun WIB saat halaman dimuat.
@@ -5419,27 +5452,26 @@ function cohortRecs_(recs,monthKey){
   return recs.filter(function(r){return(r.cohortMonths||r.bulan||'').split(',').indexOf(monthKey)>=0;});
 }
 // Redaksi banner = konstanta; FINAL disetujui operator sebelum push. Tidak boleh mengklaim lebih dari yang terbukti: hanya angka berbasis kohor yang dikosongkan; sumber bulanan (Upsell/Financials) belum dibedakan per tahun (D4).
-var Y27_BLANK_BANNER_TEXT_='Bulan 2027: kohor, Upsell Tim, Financials, dan pembanding Daily View belum tersedia (ditampilkan kosong); angka 2026 sengaja tidak dipakai agar tidak tertukar. Invoice dan klaim Maps/NPS 2027 tetap tampil.';
+var Y27_BLANK_BANNER_TEXT_='Bulan 2027: yang butuh data kasus belum tersedia (tampil — atau 0), yaitu konversi, funnel, respons, MRR, paket, dan target attach rate. Revenue, upsell, ARPU, invoice, dan klaim Maps/NPS tampil sesudah tersinkron. Tabel Rapor hanya terisi sebagian dan belum bisa dikunci.';
 // D4 (putusan Ubay 29 Nov): teks pengganti 'Belum ada data - klik Sync Upsell Tim' untuk bulan 2027 (redaksi final disetujui operator).
 function noUtDataText_(monthKey){
-  return y27Blank_(monthKey)?'Bulan 2027: data Upsell Tim belum tersedia di dashboard ini. Tidak perlu sync.':'Belum ada data — klik "📥 Sync Upsell Tim" di tab Master (pilih bulan '+monthKey+' dulu)';
+  return 'Belum ada data — klik "📥 Sync Upsell Tim" di tab Master (pilih bulan '+monthKey+' dulu)';
 }
 // D4 (putusan Ubay 29 Nov): keputusan 'perlu auto-sync bulan pembanding Daily View?' dipecah dari renderOverview agar bisa diekstrak harness (penjaga badai sync, GATE-3).
 // Bulan 2026: perilaku SAMA dengan blok lama (tanpa raw & tanpa cache & tak in-flight & throttle 60 dtk). Bulan 2027: tidak pernah sync.
 function dvPrevAutoSyncNeeded_(monthKey,prevUT,prevCache,inFlight,lastTs,nowMs){
-  if(prevUT||prevCache||inFlight||y27Blank_(monthKey))return false;
+  if(prevUT||prevCache||inFlight)return false;
   return nowMs-lastTs>60000;
 }
 // Tombol manual 'Sync <bln>' pembanding: hanya bila raw bulan pembanding tidak ada dan bulan itu bukan 2027.
 function dvCompareSyncBtnHtml_(monthKey,prevUT){
-  return (prevUT||y27Blank_(monthKey))?'':'<button id="dv-compare-sync-btn" class="btn btn-blu" data-month="'+monthKey+'" style="padding:4px 10px;font-size:11px" title="Tarik ringkasan '+monthKey+' '+claimYY_(monthKey)+' dari server">🔄 Sync '+monthKey+'</button>';
+  return prevUT?'':'<button id="dv-compare-sync-btn" class="btn btn-blu" data-month="'+monthKey+'" style="padding:4px 10px;font-size:11px" title="Tarik ringkasan '+monthKey+' '+claimYY_(monthKey)+' dari server">🔄 Sync '+monthKey+'</button>';
 }
 // Catatan sumber pembanding Daily View (cache server / bulan 2027 belum didukung / sedang sinkron / kosong).
 function dvCompareSourceNoteHtml_(monthKey,prevUT,prevCache){
   var hasByAgent=!!(prevCache&&prevCache.renewal&&prevCache.renewal.byAgent);
   return (!prevUT&&prevCache)
     ?'<div style="font-size:10px;color:var(--tx3);margin-bottom:8px">ℹ '+monthKey+' '+claimYY_(monthKey)+' (pembanding) dari ringkasan server (bukan raw baru) — angka Tim/chart di atas akurat'+(hasByAgent?', "MTD per-Agen" di bawah juga ikut kepenuhin dari sini.':'; "MTD per-Agen" di bawah masih kosong ("—") — cache ini ke-sync sebelum breakdown per-agen ada, klik "🔄 Sync '+monthKey+'" di atas buat re-sync.')+'</div>'
-    :(y27Blank_(monthKey))?'<div style="font-size:10px;color:var(--tx3);margin-bottom:8px">ℹ Pembanding bulan 2027 ditampilkan kosong: data 2027 belum tersedia di dashboard ini.</div>'
     :(!prevUT&&!prevCache)?'<div style="font-size:10px;color:var(--tx3);margin-bottom:8px">⏳ Menyinkronkan ringkasan '+monthKey+' '+claimYY_(monthKey)+' (pembanding)…</div>':'';
 }
 function y27BannerBox_(){return'<div class="ov-section"><div class="card" style="border-left:4px solid var(--org);padding:10px 14px;font-size:12px;color:var(--tx2)">⚠ '+Y27_BLANK_BANNER_TEXT_+'</div></div>';}
@@ -5729,7 +5761,7 @@ function raporDownloadCsv_(){
   (d.compCols||[]).forEach(function(c){head.push(c.label+(c.weight!=null?' (bobot '+c.weight+'%)':''));});
   var lines=[head.map(q).join(',')];
   d.agents.forEach(function(a){
-    var r=[a.name,Math.round(a.renewalRev),a.renewalShare,Math.round(a.upsellRev),a.upsellShare,a.compScore!=null?a.compScore:'',a.convPct,a.convMoving,a.convTotal,Math.round(a.mrr),a.mrrShare,Math.round(a.arpu),a.maps,a.apps,a.nps,a.paidCx,a.npsPct];
+    var r=[a.name,Math.round(a.renewalRev),a.renewalShare,Math.round(a.upsellRev),a.upsellShare,a.compScore!=null?a.compScore:'',a.convBlank27?'':a.convPct,a.convBlank27?'':a.convMoving,a.convBlank27?'':a.convTotal,a.mrrBlank27?'':Math.round(a.mrr),a.mrrBlank27?'':a.mrrShare,Math.round(a.arpu),a.maps,a.apps,a.nps,a.paidCx,a.npsPct];
     (a.comps||[]).forEach(function(c){
       if(c.parts&&c.parts.length===1)r.push(c.parts[0].actual+'/'+(c.parts[0].threshold||''));
       else if(c.parts&&c.parts.length>1)r.push(c.parts.map(function(p){return p.label+' '+p.actual+'/'+(p.threshold||'');}).join(' | '));
@@ -6595,9 +6627,9 @@ function renderOverview(){
     // data tahun lain buat dipilih beneran. Biar UI-nya udah siap begitu multi-tahun ada suatu saat,
     // tanpa nge-klaim fungsi yg belum jalan.
     var dvCompareMonthSelHtml='<select id="dv-compare-month-sel" style="width:auto;padding:4px 8px;font-size:11px;margin-bottom:0">'
-      +MONTH_KEYS.map(function(m){return'<option value="'+m+'"'+(m===dvPrevMonthKey?' selected':'')+'>'+m+' 26</option>';}).join('')
+      +MONTH_KEYS.map(function(m){return'<option value="'+m+'"'+(m===dvPrevMonthKey?' selected':'')+'>'+m+' '+claimYY_(m)+'</option>';}).join('')
       +'</select>';
-    var dvCompareYearSelHtml='<select disabled title="Multi-tahun belum didukung -- data sekarang cuma 2026" style="width:auto;padding:4px 8px;font-size:11px;margin-bottom:0;opacity:.5"><option>2026</option></select>';
+    var dvCompareYearSelHtml='<select disabled title="Tahun mengikuti bulan yang dipilih" style="width:auto;padding:4px 8px;font-size:11px;margin-bottom:0;opacity:.5"><option>'+claimYearOf_(dvPrevMonthKey)+'</option></select>';
     // 27 Agu: manual re-sync buat ringkasan bulan pembanding (fallback server) -- cuma relevan kalau
     // raw-nya emang nggak ada (auto-sync throttled 60dtk, ini buat retry cepat tanpa nunggu).
     var dvCompareSyncBtnHtml=dvCompareSyncBtnHtml_(dvPrevMonthKey,dvPrevUT);
@@ -6899,7 +6931,7 @@ function renderOverview(){
     +'<div style="font-size:18px;font-weight:700;color:var(--tx)">'+fmtRp(renewalAch)+'</div>'
     +'<div style="margin-top:6px">'+render2TierBars(renewalAch,'Rp',RENEWAL_TARGET,RENEWAL_TARGET_IMP)+'</div>'
     +'<div style="font-size:10px;color:var(--tx2);margin-top:5px">📈 Proyeksi closing (run-rate): <strong>'+fmtRp(runRateProjection(renewalAch))+'</strong></div>'
-    +'<div style="font-size:10px;color:var(--tx2);margin-top:2px">'+renewalMov+' outlet renewal ('+currentMonthKey+')</div>'
+    +'<div style="font-size:10px;color:var(--tx2);margin-top:2px">'+(y27Blank_(currentMonthKey)?'—':renewalMov)+' outlet renewal ('+currentMonthKey+')</div>'
     +'<div onclick="var n=this.nextElementSibling;n.style.display=n.style.display===\'none\'?\'\':\'none\'" style="cursor:pointer;font-size:11px;color:var(--pri);margin-top:6px;user-select:none">▸ Detail Renewal</div>'
     +'<div style="display:none;margin-top:4px">'+buildDetailList('renewal','grn',catDetailMapMov)+'</div>'
     +'</div>'
@@ -6928,7 +6960,7 @@ function renderOverview(){
     +'<div style="font-size:11px;color:var(--tx2);margin-top:5px">'+(convMov.blank27?'data 2027 belum tersedia':convMov.moving+' gerak dari '+convMov.total+' Hot (expiry pindah)')+'</div>'
     // CLM-12: respons-based dipertahanin sbg sub-line konteks (keputusan operator: simpan dua-duanya).
     // Selisih moving vs respons = akun yg renew/bayar tapi respons belum di-tag agen.
-    +'<div style="font-size:11px;color:var(--tx3);margin-top:3px;padding-top:3px;border-top:1px solid var(--bdr)">basis respons agen ('+currentMonthKey+'): <strong>'+pRenewalMov+'%</strong> ('+renewalMov+'/'+totalMov+' outlet)</div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-top:3px;padding-top:3px;border-top:1px solid var(--bdr)">basis respons agen ('+currentMonthKey+'): '+(y27Blank_(currentMonthKey)?'<strong>—</strong>':'<strong>'+pRenewalMov+'%</strong> ('+renewalMov+'/'+totalMov+' outlet)')+'</div>'
     +'<div onclick="var n=this.nextElementSibling;n.style.display=n.style.display===\'none\'?\'\':\'none\'" style="cursor:pointer;font-size:11px;color:var(--pri);margin-top:6px;user-select:none">▸ Detail Tidak Renewal</div>'
     +'<div style="display:none;margin-top:4px">'+buildDetailList('churn','red',catDetailMapMov)+'</div>'
     +'</div>'
@@ -9114,6 +9146,7 @@ function myJourneyMetricCard(label,valueHtml){
 // Tabel breakdown per-paket (dipake personal view & leaderboard team-wide) -- baris pertama (count
 // terbesar) di-highlight sebagai "top sold". Reusable biar 2 tempat nggak divergen strukturnya.
 function myJourneyPaketTableHtml(breakdown,titleSuffix,excluded){
+  if(!breakdown.length)return'<div class="ov-section"><div class="ov-section-title">🏆 Top Sold Subscription'+(titleSuffix?' — '+titleSuffix:'')+'</div><div class="card" style="font-size:12px;color:var(--tx3)">MRR dan paket belum tersedia untuk 2027.</div></div>';
   var rowsHtml=breakdown.map(function(p,i){
     var isTop=i===0&&p.count>0;
     return'<tr'+(isTop?' style="background:var(--sur2)"':'')+'><td>'+(isTop?'🏆 ':'')+p.bucket+'</td><td>'+p.count+'</td><td>'+fmtRpFull(p.revenue)+'</td><td>'+fmtRpFull(p.arpu)+'</td></tr>';
@@ -9148,7 +9181,7 @@ function renderMyJourneyPersonalView(agentName,granularity,periodSel,year,termin
     +'</div>';
   var cardsRow1='<div class="grid3">'
     +myJourneyMetricCard('Total Revenue Renewal',fmtRpShort(personal.renewal.totalRevenue))
-    +myJourneyMetricCard('MRR',fmtRpShort(personal.renewal.mrr))
+    +myJourneyMetricCard('MRR',personal.renewal.mrrBlank27?'—':fmtRpShort(personal.renewal.mrr))
     +myJourneyMetricCard('ARPU',fmtRpShort(personal.renewal.arpu))
     +'</div>';
   // 29 Agu: overlay YoY (checkbox "Bandingkan ke 2025") -- cuma masuk akal di granularitas Tahunan
@@ -9210,7 +9243,7 @@ function myJourneyLeaderboardHtml(granularity,periodSel,year,terminMap,recsByOut
       +'<td>'+fmtRpFull(p.renewal.totalRevenue)+'</td>'
       +'<td>'+fmtRpFull(p.upsell.totalRevenue)+'</td>'
       +'<td><strong>'+fmtRpFull(p.totalRevenueCombined)+'</strong></td>'
-      +'<td>'+fmtRpFull(p.renewal.mrr)+'</td>'
+      +'<td>'+(p.renewal.mrrBlank27?'—':fmtRpFull(p.renewal.mrr))+'</td>'
       +'<td>'+fmtRpFull(p.renewal.arpu)+'</td>'
       +'<td>'+p.upsell.userCount+' ('+p.upsell.rate+'%)</td></tr>';
   }).join('');
@@ -9255,7 +9288,7 @@ function renderMyJourney(){
   // 29 Agu: disembunyiin di granularitas '2year' -- view itu SELALU gabungan 2025+2026, milih 1 tahun
   // nggak relevan lagi.
   var yearSelHtml=myJourneyGranularity==='2year'?'':'<select id="mj-year-sel" style="width:auto;padding:4px 8px;font-size:11px">'
-    +['2026','2025'].map(function(y){return'<option value="'+y+'"'+(myJourneyYearSel===y?' selected':'')+'>'+y+'</option>';}).join('')
+    +myJourneyYears_().map(function(y){return'<option value="'+y+'"'+(myJourneyYearSel===y?' selected':'')+'>'+y+'</option>';}).join('')
     +'</select>';
 
   var agentPickerHtml='';
@@ -12637,7 +12670,8 @@ function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
   // live udah beda, angka di dashboard SAMA SEKALI nggak berubah -- ciri response ke-cache browser
   // (URL identik tiap kali: action+month+token doang), bukan gagal fetch. Timestamp unik maksa
   // request dianggap baru.
-  var url=GAS_URL+'?action=financials&month='+encodeURIComponent(mon)+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
+  var want=claimYearOf_(mon); // tahun dikunci saat permintaan dikirim (respons bisa tiba sesudah pergantian tahun)
+  var url=GAS_URL+'?action=financials&month='+encodeURIComponent(mon)+'&year='+want+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
 
   function resetBtn(){var b=document.getElementById('sync-financials-btn');if(b&&!silent){b.disabled=false;b.textContent='📥 Sync Financials';}}
 
@@ -12645,14 +12679,15 @@ function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
     .then(function(r){if(timer)clearTimeout(timer);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(json){
       if(json&&json.error==='unauthorized'){confirmUnauthorizedThenLogout();throw new Error('unauthorized');}
-      FinancialsStore.setMonth(mon,{mrr:json.mrr||0,data:json.data||[]});
+      var yErr=revYearError_(json,want);if(yErr){var eY=new Error(yErr);eY.noRetry=true;throw eY;}
+      FinancialsStore.setMonth(mon,{mrr:json.mrr||0,data:json.data||[]},want);
       renderTab(currentTab);
       if(!silent)toast('Financials '+mon+' tersimpan: '+(json.total||0)+' outlet renewal',5000);
       if(onDone)onDone(true);
       resetBtn();
     }).catch(function(err){
       var delays=silent?FINANCIALS_SILENT_RETRY_DELAYS_:FINANCIALS_MANUAL_RETRY_DELAYS_;
-      if(err.message!=='unauthorized'&&attempt<delays.length){
+      if(err.message!=='unauthorized'&&!err.noRetry&&attempt<delays.length){
         setTimeout(function(){syncFinancialsOnly(mon,silent,attempt+1,onDone);},delays[attempt]);
         return; // JANGAN resetBtn() -- masih ada retry pending, tombol tetep disabled/⏳ sampe beneran kelar
       }
@@ -12685,7 +12720,8 @@ function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
   var timer=ctrl?setTimeout(function(){ctrl.abort();},90000):null;
   var opts={method:'GET'};if(ctrl)opts.signal=ctrl.signal;
   // 23 Sep (fix): cache-bust, sama alasan persis syncFinancialsOnly di atas -- lihat komentar di situ.
-  var url=GAS_URL+'?action=upsellteam&month='+encodeURIComponent(mon)+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
+  var want=claimYearOf_(mon); // tahun dikunci saat permintaan dikirim
+  var url=GAS_URL+'?action=upsellteam&month='+encodeURIComponent(mon)+'&year='+want+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
 
   fetch(url,opts)
     .then(function(r){if(timer)clearTimeout(timer);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
@@ -12694,19 +12730,20 @@ function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
       // CLM-11 Fase C (Daily view): tambah renewalsRaw/upsellRaw -- SEBELUMNYA GAS nggak ngasih field
       // ini sama sekali, sekarang udah ada (lihat gas_full_clm07_auth.md), tapi handler ini masih
       // literally cherry-pick 3 field lama doang, bakal DIAM-DIAM BUANG field baru kalau nggak ditambah.
-      UpsellTeamStore.setMonth(mon,{roster:json.roster||[],renewals:json.renewals||[],upsell:json.upsell||[],renewalsRaw:json.renewalsRaw||[],upsellRaw:json.upsellRaw||[],syncedAt:new Date().toISOString()});
+      var yErr=revYearError_(json,want);if(yErr){var eY=new Error(yErr);eY.noRetry=true;throw eY;}
+      UpsellTeamStore.setMonth(mon,{roster:json.roster||[],renewals:json.renewals||[],upsell:json.upsell||[],renewalsRaw:json.renewalsRaw||[],upsellRaw:json.upsellRaw||[],syncedAt:new Date().toISOString()},want);
       // 11 Agu (operator, opsi 3): cache ringkasan bulan ini SEKARANG selagi raw-nya masih ada --
       // begitu raw ke-evict quota nanti, ringkasan ini yg jadi fallback (lihat MyJourneySummaryStore).
       // Sheet RENEWAL & UPSELL 2026 single-year by design, jadi '2026' bukan hardcode baru (konsisten
       // sama myJourneyYearSel default) -- perlu di-generalize kalau nanti histori 2024/2025 ditambah.
-      myJourneyComputeAndCacheSummary(mon,'2026');
+      myJourneyComputeAndCacheSummary(mon,String(want));
       renderTab(currentTab);
       if(!silent)toast('Upsell Tim '+mon+' tersimpan: '+(json.upsell?json.upsell.length:0)+' baris agregat',5000);
       if(onDone)onDone(true);
       resetUpsellTeamBtn_(silent);
     }).catch(function(err){
       var delays=silent?UPSELLTEAM_SILENT_RETRY_DELAYS_:UPSELLTEAM_MANUAL_RETRY_DELAYS_;
-      if(err.message!=='unauthorized'&&attempt<delays.length){
+      if(err.message!=='unauthorized'&&!err.noRetry&&attempt<delays.length){
         setTimeout(function(){syncUpsellTeamOnly(mon,silent,attempt+1,onDone);},delays[attempt]);
         return; // JANGAN reset tombol -- masih ada retry pending
       }
@@ -12742,11 +12779,10 @@ function autoSyncFinancialsStores(){
   // 16 Okt (fix): "bulan lalu sudah beku" TERNYATA salah -- baris upsell/renewal masih ditambahkan ke sheet sesudah bulan
   // berakhir (Sep: dashboard 216,6 jt vs sheet 231,6 jt). Selama 10 hari pertama bulan baru, segarkan bulan lalu tiap >6 jam
   // (atau kalau waktu sync-nya belum tercatat). Tetap 1 GET ber-jitter per browser -> aman utk GATE 3.
-  var prevBlank=y27Blank_(prevMon); // D4: bulan lalu 2027 -> guard-by-absence tidak boleh memicu sync berulang tiap muat halaman (putusan Ubay 29 Nov)
   var prevUt=UpsellTeamStore.getMonth(prevMon);
   var prevStale=!prevUt||(new Date().getDate()<=10&&(!prevUt.syncedAt||Date.now()-Date.parse(prevUt.syncedAt)>6*3600000));
-  if(prevStale&&!prevBlank)setTimeout(function(){syncUpsellTeamOnly(prevMon,true);},9000+Math.floor(Math.random()*8000));
-  if(!prevBlank&&!FinancialsStore.getMonth(prevMon))setTimeout(function(){syncFinancialsOnly(prevMon,true);},12000+Math.floor(Math.random()*8000));
+  if(prevStale)setTimeout(function(){syncUpsellTeamOnly(prevMon,true);},9000+Math.floor(Math.random()*8000));
+  if(!FinancialsStore.getMonth(prevMon))setTimeout(function(){syncFinancialsOnly(prevMon,true);},12000+Math.floor(Math.random()*8000));
   try{
     var last=parseInt(localStorage.getItem(FIN_UT_AUTOSYNC_TS_KEY)||'0',10);
     if(Date.now()-last<30*60*1000)return;
