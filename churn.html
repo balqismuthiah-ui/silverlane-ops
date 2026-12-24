@@ -436,6 +436,8 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
       <label>Kategori Respon</label>
       <select id="bulk-cat"><option value="">— Pilih Kategori —</option><option value="NO RESPONSE">NO RESPONSE</option><option value="NOMOR TIDAK VALID">NOMOR TIDAK VALID</option><option value="RESPON POSITIF">RESPON POSITIF</option><option value="RESPON NEGATIF">RESPON NEGATIF</option><option value="BUKAN RENEWAL">BUKAN RENEWAL</option></select>
       <div id="bulk-detail-wrap"><label>Detail</label><select id="bulk-detail"><option value="">—</option></select></div>
+      <div id="bulk-evidence-wrap" style="display:none"><label>Evidence (link chat / screenshot) <span style="color:var(--red)">*wajib</span></label><input type="text" id="bulk-evidence" placeholder="https://... (satu link untuk semua outlet terpilih)"></div>
+      <div id="bulk-kompetitor-wrap" style="display:none"><label>Nama Kompetitor <span style="color:var(--red)">*wajib</span></label><input type="text" id="bulk-kompetitor" placeholder="Satu nama untuk semua outlet terpilih"></div>
       <label>Catatan (opsional)</label>
       <textarea id="bulk-note" rows="2" placeholder="Catatan untuk semua outlet yang dipilih..."></textarea>
     </div>
@@ -4544,11 +4546,11 @@ function respSheetFingerprint(resp,agent,npsEvidence){
   // nggak pernah nyampe sheet. waStatus TETAP di luar fingerprint (tetap local-only by design).
   return JSON.stringify([resp.category||null,resp.detail||null,resp.note||'',resp.evidenceLink||null,agent||'',npsEvidence||'',resp.updatedPhone||'',resp.namaPic||'',resp.kompetitor||'']);
 }
-function buildWbPayload(r,me){
+function buildWbPayload(r,me,opt){
   var resp=r.response||{};
   var now=new Date().toISOString();
   var tcAt=(me==='Sistem (Auto-TC Visit)'&&r.visitTC&&r.visitTC.aturanBaru&&r.visitTC.joinPersis)?Number(r.visitTC.visitAt)||0:0;
-  return{
+  var p={
     tcVisitAt:tcAt?new Date(tcAt).toISOString():undefined, // 10 Des: tanpa ini server menolak Auto-TC
     action:'writeResponse',
     key:r.id,
@@ -4571,6 +4573,14 @@ function buildWbPayload(r,me){
     'Last Edit By':me||'',
     'Last Edit At':now
   };
+  // 22 Des (Tahap A v3; temuan Ryry + Ubay): JALUR MASSAL (opt.massal) hanya mengirim field yang memang diubah massal. Kelima field ini dibangun dari record LOKAL yang bisa belum memuat isian orang lain
+  // di sheet (delta-poll ~10 menit); dikirim '' atau basi, server MENIMPA. Dihapus (bukan '') -> server melewati (body[k]===undefined). 'Note' ikut dihapus kecuali opt.keep memuatnya (catatan massal diketik).
+  // opt.keep = kunci yang BOLEH tetap (Tahap B: nomor/PIC/evidence yang B sendiri ubah). Tanpa opt (simpan satuan, sistem, flush) payload PERSIS seperti sebelumnya.
+  if(opt&&opt.massal){
+    var keep=opt.keep||[];
+    ['Nama PIC','Nomor Pelanggan','Kompetitor','Link Evidence','NPS Evidence','Note'].forEach(function(k){if(keep.indexOf(k)<0)delete p[k];});
+  }
+  return p;
 }
 var _wbWarned=false;
 // 28 Sep (fix, insiden Damparan Seafood -- klaim ke-reject server dgn key_not_found tapi UI nunjukin
@@ -4600,13 +4610,20 @@ function _wbHandleFail(err,payload,queueLabel){
     toast('⚠ Write-back ke Sheets belum aktif — '+queueLabel+' disimpan lokal & diantre, dikirim otomatis saat GAS siap',4500);
   }
 }
+// v5: item antrean lama tidak boleh terkirim SESUDAH isian yang lebih baru. Tulisan Sistem hanya menggantikan/membuang item Sistem (isian agen yang belum terkirim tidak disentuh).
+function wbMasihDiAntrean_(p){var k=wbQueueKey_(p),t=String(p['Last Edit At']||'');return wbQueueGet().some(function(x){return wbQueueKey_(x)===k&&String(x['Last Edit At']||'')===t;});}
+function wbBolehGanti_(baru,lama){return wbQueueKey_(lama)===wbQueueKey_(baru)&&(!wbIsSystem_(baru)||wbIsSystem_(lama));}
+function wbGantiTertunda_(p){if(wbQueueGet().some(function(x){return wbBolehGanti_(p,x);}))wbEnqueueMany_([p]);}
+function wbBuangTersusul_(p){var t=String(p['Last Edit At']||''),q=wbQueueGet(),sisa=q.filter(function(x){return!(wbBolehGanti_(p,x)&&String(x['Last Edit At']||'')<=t);});if(sisa.length<q.length)wbQueueSet(sisa);}
 function writeBackResponse(r,me,extra){
   var payload=buildWbPayload(r,me);
   if(extra)Object.assign(payload,extra);
+  wbGantiTertunda_(payload); // v5
   _gasPost(payload).then(function(res){
+    wbBuangTersusul_(payload); // v5
     f6NpsBalasan_(payload,res);
     if(_wbWarned)wbFlush(); // koneksi pulih → coba kirim antrean
-  }).catch(function(err){_wbHandleFail(err,payload,'respons');});
+  }).catch(function(err){if(err&&err.serverRejected)wbBuangTersusul_(payload);_wbHandleFail(err,payload,'respons');});
 }
 // CLM-03: write-back klaim upsell — reuse mekanisme+antrean writeBackResponse, payload beda action.
 // Key komposit id+platform (mis. "74183546202_maps") krn 1 case bisa punya s.d. 2 baris platform independen.
@@ -4722,6 +4739,7 @@ var WB_FLUSH_GAP_MS=400,WB_FLUSH_MAX_CONSEC_FAIL=5;
 // (BUKAN reference-equality/indexOf(item) -- wbQueueGet() re-read localStorage tiap kali, objeknya
 // SELALU instance baru walau isinya sama, jadi indexOf bakal SELALU -1, ketauan pas desain fix ini).
 function wbFlush(){
+  if(wsBulkBusy)return; // v6: update massal yang mengirim; sisa antrean diambil pemicu berikutnya
   var q=wbQueueCompact_();if(!q.length)return;
   var f6Sejak=Date.now()-15000;
   var i=0;var consecFail=0;var sentOk=0;
@@ -4735,6 +4753,7 @@ function wbFlush(){
       return;
     }
     var item=q[i];
+    if(!wbMasihDiAntrean_(item)){i++;setTimeout(next,0);return;} // v5
     _gasPost(item).then(function(res){
       f6NpsBalasan_(item,res);
       i++;consecFail=0;sentOk++;
@@ -5418,7 +5437,7 @@ function f6UpsellRejected_(err,payload){
 // F0-4b/F0-7B (putusan Ubay D1-D2): periode (singkatan bulan) yang jatuh di tahun >= 2027 menurut claimYearOf_ (satu penentu tahun, WIB). Selalu false untuk bulan 2026 (lantai 2026).
 // F0-6 (putusan Ubay 29 Nov): penanda versi kecil di footer + pemeriksa pergantian tahun murni-klien (tanpa jaringan, TANPA auto-reload: reload paksa bisa membuang isian leader).
 // F0_BUILD_ID_ = tanggal kandidat + sha pendek DASAR (v3b); sha berkas sendiri tidak bisa tertanam di dalam berkas itu. Diperbarui saat kandidat final.
-var F0_BUILD_ID_='F0 · 2026-12-23 · dasar b6fd19f5';
+var F0_BUILD_ID_='F0 · 2026-12-24 · dasar e6fd825b';
 var YEAR_ROLLOVER_TEXT_='Tahun berganti: muat ulang halaman (Ctrl+Shift+R) agar tampilan memakai tahun yang benar.';
 function wibYearAt_(ms){return new Date(ms+7*3600000).getUTCFullYear();}
 // Murni (bisa diuji dengan waktu simulasi): true bila tahun WIB pada waktu nowMs berbeda dari tahun WIB saat halaman dimuat.
@@ -9452,7 +9471,79 @@ function updateWsBulkBar(){
   else{bar.classList.remove('show');}
 }
 
-function applyWsBulk(cat,detail,note){
+// 22 Des (insiden "Update massal tidak tertulis ke sheet"): jalur ini SEBELUMNYA hanya mengubah Store lokal + toast, tanpa satu pun kirim ke server.
+// Sekarang: (1) hitung dulu per record (tak ditemukan / diubah orang lain sejak dipilih / bukan milik / tak berubah / berubah); (2) pasang ke Store dalam memori,
+// bangun payload yang SAMA dengan simpan satuan (buildWbPayload), ANTRE DULU (item manual tak pernah dibuang); bila antrean gagal simpan -> batalkan SEMUA perubahan lokal;
+// (3) baru simpan Store + kirim berjeda lewat _gasPost (jalur dan penjaga yang sama dengan simpan satuan); (4) toast memakai angka NYATA.
+// Catatan lama TIDAK dikosongkan (kosong = pertahankan); Detail lama dipertahankan bila kosong dan masih termasuk detail kategori baru.
+var wsBulkBusy=false,wsSelSnap={}; // wsSelSnap: id -> updatedAt respons saat dicentang (deteksi perubahan oleh orang/sync lain sebelum aksi massal)
+function wsSelNote_(id){try{var r=findRec_(Store.get(),id);wsSelSnap[id]=(r&&r.response&&r.response.updatedAt)||'';}catch(e){}}
+function wsBulkUi_(busy,msg){
+  var c=document.getElementById('ws-bulk-count');if(c&&msg)c.textContent=msg;
+  ['bbtn-tibh','bbtn-noResp','bbtn-custom','bbtn-cancel','bulk-save-btn'].forEach(function(x){var e=document.getElementById(x);if(e)e.disabled=!!busy;});
+}
+// v7: RESPON NEGATIF massal. Pesan penolakan, atau '' bila boleh. Dipakai tombol simpan (modal tetap terbuka) dan applyWsBulk.
+function wsBulkCekNeg_(cat,detail,extra,isSup){
+  if(cat!=='RESPON NEGATIF')return'';
+  if(!isSup)return'⚠ Respon Negatif tidak bisa lewat Update massal — isi satu per satu lewat tombol Respon';
+  var x=extra||{},ev=String(x.evidence||'').trim();
+  if(!ev)return'⚠ Evidence (link chat/screenshot) wajib untuk Respon Negatif';
+  if(!evidenceLooksLikeLink_(ev))return'⚠ '+EVIDENCE_LINK_MSG;
+  if(SUMMARY_CHURN_BUCKETS['Kompetitor'].indexOf(detail)>=0&&!String(x.kompetitor||'').trim())return'⚠ Wajib input Nama Kompetitor untuk alasan Pindah ke Kompetitor';
+  return'';
+}
+// v7/v8: isi link/kompetitor ke satu outlet. Kategori/detail berbeda: ditimpa. Sama (abaikan huruf besar/kecil; Catatan tidak dihitung): hanya mengisi yang masih KOSONG.
+function wsBulkBeda_(a,b){return String(a||'').trim().toUpperCase()!==String(b||'').trim().toUpperCase();}
+function wsBulkBukti_(pr,next,detail,extra,berubah){
+  var keep=[];
+  if(berubah||!String(pr.evidenceLink||'').trim()){next.evidenceLink=String(extra.evidence).trim();keep.push('Link Evidence');}
+  if(SUMMARY_CHURN_BUCKETS['Kompetitor'].indexOf(detail)>=0&&(berubah||!String(pr.kompetitor||'').trim())){next.kompetitor=String(extra.kompetitor).trim();keep.push('Kompetitor');}
+  return keep;
+}
+// v7: konfirmasi bila satu bukti dipakai lintas merchant / ada outlet tanpa data merchant. '' = tidak perlu.
+function wsBulkKonfirmasi_(ch){
+  var outlet={},mer={},tanpa={};
+  ch.forEach(function(c){
+    if(!c.keep||c.keep.indexOf('Link Evidence')<0)return;
+    var o=String(c.r.outletId||c.r.id),m=String(c.r.idMerchant||'').trim();
+    outlet[o]=1;if(m)mer[m]=1;else tanpa[o]=1;
+  });
+  var N=Object.keys(outlet).length,M=Object.keys(mer).length,U=Object.keys(tanpa).length;
+  if(!N||(M<=1&&!U))return'';
+  return'Bukti ini dipakai untuk '+N+' outlet dari '+M+' merchant'+(U?' ('+U+' outlet tanpa data merchant)':'')+'. Lanjutkan?';
+}
+function wsBulkSummary_(res,alasan){
+  var s='Update massal: dipilih '+res.dipilih+' · diubah '+res.berubah;
+  if(res.takBerubah)s+=' · tak berubah '+res.takBerubah;
+  if(res.konflik)s+=' · DILEWATI (diubah pihak lain sejak dipilih) '+res.konflik;
+  if(res.bukanMilik)s+=' · dilewati (bukan milikmu) '+res.bukanMilik;
+  if(res.tidakAda)s+=' · tak ditemukan '+res.tidakAda;
+  if(res.berubah)s+=' | tersimpan ke server '+res.kirim+' · menunggu antrean '+res.antre+' (terkirim otomatis, jangan tutup/bersihkan browser) · ditolak server '+res.ditolak;
+  if(res.diubahLagi)s+=' · dilewati, diubah lagi '+res.diubahLagi; // v5
+  if(res.lewatAntrean)s+=' · dilewati, sudah diproses antrean otomatis '+res.lewatAntrean; // v5
+  var ks=Object.keys(alasan);
+  if(ks.length)s+=' ('+ks.map(function(k){return k+' x'+alasan[k];}).join(', ')+'; yang ditolak dikembalikan ke nilai sebelumnya)';
+  return s;
+}
+// ── Tahap A v3: payload massal minimal ─────────────────────────────────────────────────────────────
+function wsBulkPayload_(r,me,note,keep){
+  return buildWbPayload(r,me,{massal:true,keep:(note?['Note']:[]).concat(keep||[])});
+}
+// Antrean menggantikan item berkunci sama (wbEnqueueMany_: 'Last Edit At' sama/lebih baru menang). Item MANUAL lama (isian agen yang belum terkirim) membawa field yang payload massal tidak bawa;
+// agar tidak hilang diam-diam, nilai TIDAK KOSONG dari item manual lama dibawa ke payload massal bila payload tak memuat kunci itu. Nilai kosong ('' = tak diketahui/basi) TIDAK dibawa; item SISTEM tidak dibawa.
+function wsBulkMergeQueued_(payloads){
+  var old={};
+  wbQueueGet().forEach(function(x){if(x&&!wbIsSystem_(x))old[wbQueueKey_(x)]=x;});
+  payloads.forEach(function(p){
+    var o=old[wbQueueKey_(p)];
+    if(!o||String(p['Last Edit At']||'')<String(o['Last Edit At']||''))return;
+    ['Nama PIC','Nomor Pelanggan','Kompetitor','Link Evidence','NPS Evidence','Note'].forEach(function(k){
+      if(p[k]===undefined&&String(o[k]==null?'':o[k]).trim())p[k]=o[k];
+    });
+  });
+}
+function applyWsBulk(cat,detail,note,extra){
+  if(wsBulkBusy){toast('Update massal sebelumnya masih berjalan — tunggu sampai selesai',4000);return;}
   var d=Store.get();
   // 27 Okt (paket Jan27, temuan 5): hanya kasus yang TERLIHAT di tahun aktif. Ada yang tidak terlihat = seleksi basi, kosongkan dan minta pilih ulang.
   var _vis={};wsSrcRecs_(d).forEach(function(x){_vis[x.id]=1;});
@@ -9460,24 +9551,111 @@ function applyWsBulk(cat,detail,note){
   if(_hid){toast('⚠ '+_hid+' kasus terpilih bukan dari tahun yang sedang ditampilkan — seleksi dikosongkan, pilih ulang.',6000);wsSelectedIds.clear();updateWsBulkBar();renderWorksheet();return;}
   var _blk=false;wsSelectedIds.forEach(function(id){var rr0=findRec_(d,id);if(rr0&&!_blk&&y27WriteBlocked_(d,rr0))_blk=true;});
   if(_blk)return; // 26 Okt: gerbang 6 (Jan27)
-  wsSelectedIds.forEach(function(id){
+  if(!cat){toast('Pilih kategori dulu');return;}
+  var _neg=wsBulkCekNeg_(cat,detail,extra,Auth.isSuperior()); // v7: sebelum apa pun berubah
+  if(_neg){toast(_neg+' — tidak ada yang diubah',6000);return;}
+  if(!respEverMerged_()){toast('⏳ BELUM DIKIRIM — respons terbaru dari server belum dimuat di browser ini, jadi update massal bisa menimpa isian orang lain. Muat ulang halaman, tunggu pesan "Auto-sync selesai", lalu ulangi Update massal. Bila tetap begini, minta leader klik "📥 Sync Respons" (tab Master). Tidak ada perubahan yang disimpan.',12000);return;}
+  var me=Auth.getActive(),isSup=Auth.isSuperior();
+  var ids=Array.from(wsSelectedIds);
+  if(!ids.length){toast('Tidak ada outlet dipilih');return;}
+  var ts=new Date().toISOString();
+  var res={dipilih:ids.length,tidakAda:0,konflik:0,bukanMilik:0,takBerubah:0,berubah:0,kirim:0,antre:0,ditolak:0,diubahLagi:0,lewatAntrean:0},alasan={};
+  var ch=[]; // {id,r,prev,next}
+  ids.forEach(function(id){
     var r=findRec_(d,id);
-    if(r){
-      r.response=r.response||{};
-      if(cat!==undefined)r.response.category=cat||null;
-      if(detail!==undefined)r.response.detail=detail||null;
-      if(note!==undefined)r.response.note=note||'';
-      r.response.updatedBy=Auth.getActive();
-      r.response.updatedAt=new Date().toISOString();
-    }
+    if(!r){res.tidakAda++;return;}
+    if(!isSup&&r.assignedAgent!==me){res.bukanMilik++;return;}
+    var cur=(r.response&&r.response.updatedAt)||'';
+    if(Object.prototype.hasOwnProperty.call(wsSelSnap,id)&&wsSelSnap[id]!==cur){res.konflik++;return;}
+    var prev=r.response,pr=prev||{};
+    var next=Object.assign({},pr);
+    next.category=cat;
+    var det=detail||'';
+    if(!det){var _old=pr.detail||'',_lst=RESP_DETAILS[cat]||[];det=(_old&&_lst.indexOf(_old)>=0)?_old:'';}
+    next.detail=det||null;
+    if(note)next.note=note; // kosong = pertahankan Catatan lama
+    next.updatedBy=me;next.updatedAt=ts;
+    var ag=r.assignedAgent||'',nv=(r.nps&&r.nps.evidence)||'';
+    var keep=cat==='RESPON NEGATIF'?wsBulkBukti_(pr,next,detail,extra,wsBulkBeda_(pr.category,next.category)||wsBulkBeda_(pr.detail,next.detail)):[]; // v8
+    if(respSheetFingerprint(pr,ag,nv)===respSheetFingerprint(next,ag,nv)){res.takBerubah++;return;}
+    ch.push({id:id,r:r,prev:prev,next:next,keep:keep});
   });
+  res.berubah=ch.length;
+  if(!ch.length){
+    wsSelectedIds.clear();wsSelSnap={};updateWsBulkBar();renderWorksheet();
+    toast(wsBulkSummary_(res,alasan),12000);
+    return;
+  }
+  var _tanya=wsBulkKonfirmasi_(ch); // v7: batal = tidak ada yang diubah, seleksi dipertahankan
+  if(_tanya&&!confirm(_tanya)){toast('Update massal dibatalkan — tidak ada yang diubah',5000);return;}
+  // (2) pasang di memori -> bangun payload -> ANTRE DULU
+  ch.forEach(function(c){c.r.response=c.next;});
+  var payloads=ch.map(function(c){return wsBulkPayload_(c.r,me,note,c.keep);});
+  wsBulkMergeQueued_(payloads); // v3: item MANUAL lama di antrean (kunci sama) tidak boleh kehilangan isiannya karena payload massal tak membawa field itu
+  if(!wbEnqueueMany_(payloads)){
+    ch.forEach(function(c){c.r.response=c.prev;}); // batalkan SEMUA perubahan lokal; Store belum disimpan
+    toast('❌ Update massal DIBATALKAN: antrean kirim tidak bisa disimpan (penyimpanan browser penuh). Tidak ada perubahan yang tersimpan — kosongkan ruang/hubungi leader lalu ulangi.',10000);
+    return;
+  }
   Store.set(d);
-  toast(wsSelectedIds.size+' outlet diperbarui');
-  wsSelectedIds.clear();
-  updateWsBulkBar();
-  renderWorksheet();
+  // (3) kirim berjeda; progres terlihat; item tetap di antrean sampai server menerima
+  wsBulkBusy=true;wsBulkUi_(true,'Mengirim 0/'+payloads.length+' ke server…');
+  var i=0,consec=0,tolak={},f6Sejak=Date.now(),tunda=[];
+  // v5: simpan manual (atau hasil sinkron) sesudah massal dimulai = nilai lokal lebih baru; payload massal yang disusun di awal tidak boleh menimpanya di server.
+  function diubahLagi_(dd,c){var rr=findRec_(dd,c.id);return!!rr&&(!rr.response||rr.response.updatedAt!==ts);}
+  ch.forEach(function(c,k){c.masuk=wbMasihDiAntrean_(payloads[k]);}); // item yang tak pernah masuk antrean (antrean punya yang lebih baru) tetap dikirim seperti v4
+  function diambil_(p,c){return c.masuk&&!wbMasihDiAntrean_(p);}
+  function selesai(){
+    var dd=Store.get();
+    tunda.forEach(function(x){ // v5: gagal sementara lalu diubah lagi -> jangan sisakan di antrean; sudah diambil antrean otomatis -> bukan lagi menunggu
+      if(diubahLagi_(dd,x.c)){wbQueueRemoveSent_(x.p);res.antre--;res.diubahLagi++;}
+      else if(diambil_(x.p,x.c)){res.antre--;res.lewatAntrean++;}
+    });
+    for(var s=i;s<payloads.length;s++){ // tak sempat dicoba (pemutus berturut-turut) -> tetap di antrean, dikirim wbFlush; kecuali sudah diubah lagi
+      if(diubahLagi_(dd,ch[s])){wbQueueRemoveSent_(payloads[s]);res.diubahLagi++;}else if(diambil_(payloads[s],ch[s]))res.lewatAntrean++;else res.antre++;
+    }
+    Object.keys(tolak).forEach(function(id){ // yang DITOLAK permanen: kembalikan nilai lokal bila belum diubah lagi (supaya layar tidak berbohong)
+      var rr=findRec_(dd,id);
+      if(rr&&rr.response&&rr.response.updatedAt===ts&&rr.response.updatedBy===me)rr.response=tolak[id];
+    });
+    if(Object.keys(tolak).length)Store.set(dd);
+    wsBulkBusy=false;wsBulkUi_(false);
+    wsSelectedIds.clear();wsSelSnap={};updateWsBulkBar();renderWorksheet();
+    var f6W=f6Ringkas_(f6Sejak); // v4: peringatan NPS tidak boleh tertimpa ringkasan
+    toast(wsBulkSummary_(res,alasan)+(f6W?' | '+f6W:''),15000);
+  }
+  function lanjut(){
+    if(i>=payloads.length||consec>=WB_FLUSH_MAX_CONSEC_FAIL){selesai();return;}
+    var p=payloads[i],c=ch[i];i++;
+    if(diubahLagi_(Store.get(),c)){ // v5: tidak dikirim, dibuang dari antrean (item manual yang lebih baru di antrean tidak tersentuh)
+      res.diubahLagi++;wbQueueRemoveSent_(p);wsBulkUi_(true,'Mengirim '+i+'/'+payloads.length+' ke server…');setTimeout(lanjut,0);return;
+    }
+    if(diambil_(p,c)){ // v5: antrean otomatis (wbFlush) sudah mengirim/membuang item ini -> jangan kirim lagi
+      res.lewatAntrean++;wsBulkUi_(true,'Mengirim '+i+'/'+payloads.length+' ke server…');setTimeout(lanjut,0);return;
+    }
+    _gasPost(p).then(function(balas){
+      res.kirim++;consec=0;wbQueueRemoveSent_(p);
+      try{f6NpsBalasan_(p,balas);}catch(e6){console.log('[massal] balasan NPS: '+e6.message);} // v4: galat di sini tidak boleh mengubah hitungan kirim
+    }).catch(function(err){
+      if(err&&err.serverRejected){
+        res.ditolak++;var k=String((err&&err.message)||'ditolak').slice(0,40);alasan[k]=(alasan[k]||0)+1;
+        wbQueueRemoveSent_(p);tolak[c.id]=c.prev;
+        if(p['NPS Decision']){try{f6UpsellRejected_(err,p);}catch(e7){console.log('[massal] tolak NPS: '+e7.message);}} // v4: keputusan NPS tidak boleh tetap tampil Approved/Rejected
+      }else{res.antre++;consec++;} // jaringan/timeout/kunci: tetap di antrean (manual, tak dibuang), dikirim wbFlush berikutnya
+      if(!(err&&err.serverRejected))tunda.push({p:p,c:c}); // v5
+    }).then(function(){
+      wsBulkUi_(true,'Mengirim '+i+'/'+payloads.length+' ke server…');
+      setTimeout(lanjut,WB_FLUSH_GAP_MS);
+    });
+  }
+  lanjut();
 }
-
+function bulkExtraUi_(){ // v7: kolom link/kompetitor hanya untuk Team Lead pada Respon Negatif
+  var g=function(i){return document.getElementById(i);};
+  var neg=(g('bulk-cat')||{}).value==='RESPON NEGATIF'&&Auth.isSuperior(),kmp=neg&&SUMMARY_CHURN_BUCKETS['Kompetitor'].indexOf((g('bulk-detail')||{}).value)>=0;
+  if(g('bulk-evidence-wrap'))g('bulk-evidence-wrap').style.display=neg?'':'none';
+  if(g('bulk-kompetitor-wrap'))g('bulk-kompetitor-wrap').style.display=kmp?'':'none';
+}
 function openBulkModal(){
   var c=document.getElementById('bulk-cat');
   if(c)c.value='';
@@ -9487,6 +9665,8 @@ function openBulkModal(){
   if(n)n.value='';
   var lbl=document.getElementById('bulk-count-lbl');
   if(lbl)lbl.textContent=wsSelectedIds.size+' outlet dipilih untuk diupdate';
+  ['bulk-evidence','bulk-kompetitor'].forEach(function(x){var e=document.getElementById(x);if(e)e.value='';});
+  bulkExtraUi_();
   openModal('bulk-modal');
 }
 
@@ -13789,13 +13969,13 @@ tabContent.addEventListener('change',function(e){
   }
   if(tgt.classList.contains('ws-chk')){
     var rid=tgt.dataset.id;
-    if(tgt.checked)wsSelectedIds.add(rid);else wsSelectedIds.delete(rid);
+    if(tgt.checked){wsSelectedIds.add(rid);wsSelNote_(rid);}else wsSelectedIds.delete(rid);
     updateWsBulkBar();
   }
   if(tgt.id==='ws-chk-all'){
     document.querySelectorAll('.ws-chk').forEach(function(c){
       c.checked=tgt.checked;
-      if(tgt.checked)wsSelectedIds.add(c.dataset.id);else wsSelectedIds.delete(c.dataset.id);
+      if(tgt.checked){wsSelectedIds.add(c.dataset.id);wsSelNote_(c.dataset.id);}else wsSelectedIds.delete(c.dataset.id);
     });
     updateWsBulkBar();
   }
@@ -13924,11 +14104,17 @@ document.getElementById('bulk-save-btn').addEventListener('click',function(){
   var cat=document.getElementById('bulk-cat').value;
   var det=document.getElementById('bulk-detail').value;
   var note=document.getElementById('bulk-note').value.trim();
+  if(!cat){toast('Pilih kategori dulu');return;} // 22 Des: kategori kosong dulu MENGHAPUS kategori semua outlet terpilih
+  var vv=function(i){var e=document.getElementById(i);return((e&&e.value)||'').trim();},extra={evidence:vv('bulk-evidence'),kompetitor:vv('bulk-kompetitor')};
+  var neg=wsBulkCekNeg_(cat,det,extra,Auth.isSuperior());
+  if(neg){toast(neg,6000);return;} // v7: modal tetap terbuka supaya bisa dilengkapi
   closeModal('bulk-modal');
-  applyWsBulk(cat,det,note);
+  applyWsBulk(cat,det,note,extra);
 });
 
 // bulk-cat must listen at document level (modal is outside #tab-content)
+document.getElementById('bulk-cat').addEventListener('change',function(){bulkExtraUi_();});
+document.getElementById('bulk-detail').addEventListener('change',function(){bulkExtraUi_();});
 document.getElementById('bulk-cat').addEventListener('change',function(){
   var cat=this.value;
   var sel=document.getElementById('bulk-detail');
