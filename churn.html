@@ -3747,7 +3747,7 @@ var Targets={
   getAll:function(){try{var d=JSON.parse(localStorage.getItem(this.KEY)||'null');return d||this.seed();}catch(e){return this.seed();}},
   save:function(t){localStorage.setItem(this.KEY,JSON.stringify(t));},
   seed:function(){
-    var cm=MONTH_KEYS[new Date().getMonth()];
+    var cm=MONTH_KEYS[wibNow_().month]; // 19 Des (sinkron tahun): WIB
     var defaults=[
       {id:'tg1',metricKey:'blast_h-3',period:cm,scope:'team',targetValue:100,visibleToAgent:true},
       {id:'tg2',metricKey:'blast_h+2',period:cm,scope:'team',targetValue:100,visibleToAgent:true},
@@ -7196,7 +7196,7 @@ function renderTargetsManage(){
       actualDisp=fmtMetricVal(resT.actual,resT.unit);
     }
     if(t.weight!=null&&(t.metricKey.indexOf('sku:')===0||t.metricKey.indexOf('bundle:')===0||t.metricKey.indexOf('combo:')===0))targetDisp+=' <span style="color:var(--pri);font-weight:600">· bobot '+t.weight+'%</span>';
-    mgmtRowsArr.push('<tr><td>'+meta.label+'</td><td>'+(meta.family==='activity'?'Activity':'Outcome')+'</td><td>'+scopeLabel+'</td><td>'+t.period+' 26</td>'
+    mgmtRowsArr.push('<tr><td>'+meta.label+'</td><td>'+(meta.family==='activity'?'Activity':'Outcome')+'</td><td>'+scopeLabel+'</td><td>'+t.period+' '+String(claimYearOf_(t.period)).slice(2)+'</td>'
       +'<td>'+targetDisp+'</td>'
       +'<td>'+actualDisp+'</td>'
       +'<td>'+(t.visibleToAgent?'✓':'—')+'</td>'
@@ -7209,8 +7209,8 @@ function renderTargetsManage(){
       +'</div></td></tr>');
   });
   var mgmtRows=mgmtRowsArr.join('');
-  var curMi=new Date().getMonth(),nextMi=(curMi+1)%12;
-  var monthOptHtml=function(selVal){return MONTH_KEYS.map(function(m){return'<option value="'+m+'"'+(m===selVal?' selected':'')+'>'+m+' 26</option>';}).join('');};
+  var curMi=wibNow_().month,nextMi=(curMi+1)%12; // 19 Des (sinkron tahun): WIB; label tahun menurut claimYearOf_ (periode Target tanpa tahun; sama kaidah F0-7B)
+  var monthOptHtml=function(selVal){return MONTH_KEYS.map(function(m){return'<option value="'+m+'"'+(m===selVal?' selected':'')+'>'+m+' '+String(claimYearOf_(m)).slice(2)+'</option>';}).join('');};
   var mgmtBlankKey=null;sortedMgmt.forEach(function(t){if(!mgmtBlankKey&&y27Blank_(t.period))mgmtBlankKey=t.period;}); // F0-7B: ada target berperiode bulan 2027 -> kolom 'Aktual' berbasis kohor kosong
   document.getElementById('tab-content').innerHTML=
     y27BlankBannerHtml_(mgmtBlankKey)
@@ -9611,8 +9611,8 @@ function openTargetModal(id){
   metricSel.innerHTML=baseMetricOptions+skuMetricOptions;
   var periodSel=document.getElementById('target-period-sel');
   periodSel.innerHTML=MONTH_KEYS.map(function(m){
-    var isSel=t?(t.period===m):(MONTH_KEYS[new Date().getMonth()]===m);
-    return'<option value="'+m+'"'+(isSel?' selected':'')+'>'+m+' 26</option>';
+    var isSel=t?(t.period===m):(MONTH_KEYS[wibNow_().month]===m); // 19 Des (sinkron tahun): WIB + label tahun menurut claimYearOf_
+    return'<option value="'+m+'"'+(isSel?' selected':'')+'>'+m+' '+String(claimYearOf_(m)).slice(2)+'</option>';
   }).join('');
   // 13 Jul (request Ubay): bulk-apply target ke banyak bulan sekaligus (pilih semua ATAU centang
   // satu-satu) -- CUMA mode Tambah. Edit tetep per-bulan (1 row Targets = 1 bulan by design, Fase E
@@ -10017,7 +10017,8 @@ function renderKlopos(){
       +convCumCells+'<td style="text-align:center;font-size:12px;font-weight:700;color:var(--blu)">'+convPct+'%</td></tr>';
   var filterLbl=(kloposAgent!=='all'?' · '+kloposAgent:'')+(kloposHwcz!=='all'?' · '+kloposHwcz:'')+(kloposPaket!=='all'?' · '+(kloposPaket==='__none__'?'Tanpa Paket Dasar':kloposPaket):'');
   document.getElementById('tab-content').innerHTML=
-    '<div class="ov-section"><div class="ov-section-title">📅 KLOPOS Daily Assignment</div>'
+    y27BlankBannerHtml_(kloposMonth) // 19 Des (sinkron tahun, P-K2): periode 2027 -> banner F0-7B (data kosong lewat cohortRecs_); 2026 -> ''
+    +'<div class="ov-section"><div class="ov-section-title">📅 KLOPOS Daily Assignment</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+monthBtns+'</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+sectionBtns+'</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+hwczBtns+'</div>'
@@ -10055,7 +10056,18 @@ function simpleMomCardHtml(label,color,nowVal,prevVal,prevMonthKey,prevHasData){
     +(prevMonthKey?funnelMomHtml(nowVal,prevVal,prevMonthKey,prevHasData):'')
     +'</div>';
 }
+var Y27_TAMPILAN_JAN_='kosong'; // 'kosong' | 'ytd2026'. 'ytd2026' BELUM dibangun (tiket Januari): nilai selain 'kosong' ditolak dan dipakai 'kosong'.
+function y27TampilanJan_(){
+  if(Y27_TAMPILAN_JAN_!=='kosong'){try{console.warn('[Y27] Y27_TAMPILAN_JAN_='+Y27_TAMPILAN_JAN_+' belum didukung; dipakai kosong');}catch(e){}}
+  return'kosong';
+}
 function renderChurnTrend(){
+  var _ctKey=MONTH_KEYS[wibNow_().month]; // 19 Des (sinkron tahun): periode berjalan menurut WIB; Churn Trend memakai d.records (2026) saja
+  if(y27Blank_(_ctKey)&&y27TampilanJan_()==='kosong'){
+    document.getElementById('tab-content').innerHTML=y27BlankBannerHtml_(_ctKey)
+      +'<div class="ov-section"><div class="ov-section-title">📈 Churn Trend</div><div class="card" style="padding:14px;font-size:13px;color:var(--tx2)">Churn Trend untuk periode '+_ctKey+' '+claimYearOf_(_ctKey)+' belum tersedia di dashboard ini (data kasus 2027 belum dibaca tab ini). Angka 2026 tidak ditampilkan di sini supaya tidak terbaca sebagai angka bulan berjalan.</div></div>';
+    return;
+  }
   var d=Store.get(),recs=d.records;
   var isSup=Auth.isSuperior();
   var me=Auth.getActive();
@@ -11952,9 +11964,9 @@ function syncMonthList(months,opts){
 function syncThreeMonths(){
   if(!manualSyncAllowed())return;
   var MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  var curIdx=new Date().getMonth();
-  var startIdx=Math.max(0,curIdx-2);
-  var queue=MONTHS.slice(startIdx);
+  var w3=wibNow_(),startAbs=Math.max(0,(w3.year-2026)*12+w3.month-2); // 19 Des (sinkron tahun): indeks bulan mutlak sejak Jan 2026, jam WIB; Jan 2027 -> Nov, Des 2026 saja
+  var queue=startAbs<=11?MONTHS.slice(startAbs):[];
+  if(!queue.length){toast('Tidak ada bulan 2026 yang perlu disinkron. Untuk 2027 pakai Sync di My Worksheet (tahun 2027).',6000);return;}
   syncMonthList(queue,{btnId:'sync-3m-btn',btnIdleLabel:'📅 Sync Semua Bulan'});
 }
 
@@ -12063,7 +12075,18 @@ function invoiceFieldsFromRow(row){
 }
 
 function currentMonthAbbr(){
-  return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][new Date().getMonth()];
+  return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][wibNow_().month]; // 19 Des (sinkron tahun): WIB, bukan jam perangkat lokal
+}
+// 19 Des (sinkron tahun): jendela sinkron 2026 = [bulan WIB-1, bulan WIB, bulan WIB+1] dihitung LINTAS TAHUN; hanya bulan yang jatuh di 2026 yang dipakai (tab 'Jan'..'Dec' tanpa tahun = 2026 di server).
+// Di dalam 2026 hasilnya sama dengan jendela lama (Jan: Jan,Feb; Des: Nov,Des). Jan 2027: [Dec]. Feb 2027 dst: [] (2027 lewat Sync Jan27/Feb27).
+function win2026_(){
+  var w=wibNow_(),out=[];
+  for(var k=-1;k<=1;k++){
+    var m=w.month+k,y=w.year;
+    if(m<0){m+=12;y-=1;}else if(m>11){m-=12;y+=1;}
+    if(y===2026)out.push(MONTH_KEYS[m]);
+  }
+  return out;
 }
 
 function syncFromGAS(opts){
@@ -12231,9 +12254,8 @@ function syncDataSelfMultiMonth(){
   var btn=document.getElementById('sync-data-self-btn');
   var origText=btn?btn.textContent:'🔄 Sync Data Saya';
   if(btn)btn.disabled=true;
-  var curMonthIdx=MONTH_KEYS.indexOf(currentMonthAbbr());
-  var winStart=Math.max(0,curMonthIdx-1),winEnd=Math.min(MONTH_KEYS.length-1,curMonthIdx+1);
-  var monthsToSync=MONTH_KEYS.slice(winStart,winEnd+1);
+  var monthsToSync=win2026_(); // 19 Des (sinkron tahun): jendela sadar tahun (hanya bulan 2026)
+  if(!monthsToSync.length){if(btn)btn.disabled=false;toast('Tidak ada bulan 2026 di jendela sinkron. Untuk kasus 2027 pakai tombol Sync di My Worksheet (pilih tahun 2027).',6000);return;}
   function syncOne(i){
     if(i>=monthsToSync.length){
       if(btn){btn.disabled=false;btn.textContent=origText;}
@@ -12384,9 +12406,8 @@ function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): stri
   // bisa ditarik manual lewat dropdown scoped (`mon` eksplisit, cabang di atas). Tiap bulan 1
   // request RINGAN (1 tab doang) + retry sendiri-sendiri, Store.set tiap bulan kelar (bukan nunggu
   // semua) biar 1 bulan gagal nggak nge-drop progress bulan lain.
-  var curMonthIdx=MONTH_KEYS.indexOf(currentMonthAbbr());
-  var winStart=Math.max(0,curMonthIdx-1),winEnd=Math.min(MONTH_KEYS.length-1,curMonthIdx+1);
-  var monthsToSync=MONTH_KEYS.slice(winStart,winEnd+1);
+  var monthsToSync=win2026_(); // 19 Des (sinkron tahun): jendela sadar tahun (hanya bulan 2026); jam WIB
+  if(!monthsToSync.length){restoreButtons();console.log('[assign] jendela 2026 kosong (WIB sudah di 2027+ di luar Jan); tidak ada tab 2026 untuk ditarik');return;} // tanpa toast: jalur ini juga ekor sinkron otomatis
   var totalN2=0,totalNf=0,totalRows=0,failedMonths=[];
   function syncMonth(i){
     if(i>=monthsToSync.length){
