@@ -301,6 +301,7 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
     <button class="ntab" data-tab="master">📋 Master &amp; Assign</button>
     <button class="ntab" data-tab="worksheet">📱 My Worksheet</button>
     <button class="ntab" data-tab="response">💬 Response Update</button>
+    <button class="ntab" data-tab="ceknomor">📞 Cek Nomor</button>
     <button class="ntab" data-tab="blast">📲 Blast WABA</button>
     <button class="ntab" data-tab="watchlist">🚫 Watchlist GC</button>
     <button class="ntab" data-tab="klopos">📅 KLOPOS Daily</button>
@@ -10958,6 +10959,7 @@ function renderTab(tab){
     case 'master':renderMaster();break;
     case 'worksheet':renderWorksheet();break;
     case 'response':renderResponse();break;
+    case 'ceknomor':renderCekNomor();break;
     case 'blast':renderBlast();break;
     case 'watchlist':renderWatchlist();break;
     case 'klopos':renderKlopos();break;
@@ -11388,6 +11390,8 @@ function nomorLihatBaris_(x){
   return'<div style="padding:4px 0;border-bottom:1px dashed var(--bdr);color:var(--tx2)">'
     +'<div style="font-weight:600">'+engEsc(x.nomor)+'</div>'
     +b('Preferensi',x.preferensi?engEsc(x.preferensi)+(x.alasan?' ('+engEsc(x.alasan)+')':''):'')
+    +b('Hasil kontak',engEsc(x.hasil||''))
+    +b('Nama kontak WA',engEsc(x.nama||''))
     +b('Hasil cek',engEsc(x.indikasi||''))
     +b('Status pencarian',engEsc(x.status||''))
     +b('Nomor alternatif',engEsc(x.alternatif||''))
@@ -11412,6 +11416,535 @@ function nomorLihatMuat_(r){
     kotak.textContent='⚠ Catatan nomor gagal dimuat ('+e.message+'). Tutup lalu buka lagi.';
   });
 }
+// ── CEK NOMOR 2027 (25 Des, aturan operator; server nomor_dashboard_v4). Status dihitung dari baris NOMOR_DASHBOARD. ──
+var CEK27_IND_=['User Owner','User PIC','Internal sales','Internal selain sales','Nomor salah / tidak valid','Unidentified'];
+var CEK27_USER_=['User Owner','User PIC','Unidentified','Nomor user']; // 'Nomor user' = nilai lama
+var CEK27_CARI_=['Mencari nomor lainnya (sedang minta nomor Pemilik/PIC)','Internal, alternatif tidak ditemukan, sedang minta ke sales',
+  'Nomor alternatif tidak ditemukan','Internal, tidak ditemukan, minta sales tidak diberikan','Nomor alternatif ditemukan'];
+var CEK27_UNID_='💡 Untuk pengkinian data, pastikan ke customer: kamu berbicara dengan siapa, apakah Owner/PIC? Lalu perbarui menjadi User Owner atau User PIC.';
+var CEK27_BULAN_={May:'Mei',Aug:'Agu',Oct:'Okt',Dec:'Des'};
+function cek27Label_(kunci){var m=/^([A-Z][a-z]{2})27$/.exec(String(kunci||''));return m?(CEK27_BULAN_[m[1]]||m[1])+' 2027':'';}
+function cek27Aktif_(r){return!!cek27Label_(nomorBulanKunci_(r))&&nomorLihatBoleh_(r);}
+// Nomor ketikan agen: apa adanya, tidak dirapikan. Aturan sama dengan nomordBaruSah_ di server.
+function cek27Galat_(v,ada){
+  v=String(v==null?'':v);
+  if(!v)return'Isi nomornya.';
+  if(/[^0-9]/.test(v))return'Hanya angka: tanpa spasi, strip, tanda +, atau huruf.';
+  if(!/^62/.test(v))return'Harus diawali 62 (bukan 08...).';
+  if(v.length<10||v.length>15)return'Panjangnya 10 sampai 15 angka.';
+  if(/^(.)\1{8,}$/.test(v)||/^6280{5,}/.test(v)||/0{7,}/.test(v)||/^62(\d)\1+$/.test(v))return'Nomor tidak valid (angka berulang atau nol semua).';
+  if((ada||[]).indexOf(v)>=0)return'Nomor ini sudah ada di daftar.';
+  return'';
+}
+function cek27Hari_(w){var t=Date.parse(w);return isNaN(t)?String(w||''):new Date(t+7*3600000).toISOString().slice(0,10);}
+function cek27Sedang_(s){return/sedang/i.test(String(s||''));}
+function cek27Link_(s){return/^https:\/\/\S+$/.test(String(s||''));}
+// dasar: [{nomor,sumber}] dari data kasus; baris: baris server satu outlet; label: 'Jan 2027'; bayar: sudah lunas.
+// 'internal' / 'invalid' / '' (belum diketahui) per nomor. Indikasi user dari agen mengalahkan Watchlist GC (tanpa label).
+function cek27JenisNomor_(x){
+  if(x.dummy||x.ind==='Nomor salah / tidak valid'||x.ind==='Nomor salah')return'invalid';
+  if(['Internal sales','Internal selain sales','Nomor sales','Nomor internal'].indexOf(x.ind)>=0)return'internal';
+  var w=gcFlagMap[x.nomor];
+  return!x.user&&w&&/^internal/i.test(String(w.category||''))?'internal':'';
+}
+// Label kasus: hanya bila SEMUA nomornya diketahui. Tidak mengubah hitungan selesai, kategori, atau tugas.
+function cek27Jenis_(h){
+  var j=h.nomor.map(cek27JenisNomor_);
+  if(j.every(function(t){return t==='invalid';}))return'invalid'; // termasuk tanpa satu pun nomor sah
+  return j.every(function(t){return!!t;})?'internal':'';
+}
+function cek27JenisLabel_(h){
+  var j=cek27Jenis_(h);
+  return j?'<span class="badge badge-yel">'+(j==='internal'?'Hanya nomor internal':'Hanya nomor tidak valid')+'</span>':'';
+}
+function cek27Hitung_(dasar,baris,label,bayar){
+  var urut=[],peta={},cari={status:'',link:'',alt:''};
+  function ambil(n,sumber){
+    if(!n)return null;
+    var x=peta[n];
+    if(!x){x=peta[n]={nomor:n,sumber:sumber||'Dicatat',st:'',hari:{},nama:'',ind:'',pref:'',tambahan:false};urut.push(x);}
+    return x;
+  }
+  (dasar||[]).forEach(function(d){ambil(d.nomor,d.sumber);});
+  (baris||[]).slice().sort(function(a,b){return a.waktu<b.waktu?-1:a.waktu>b.waktu?1:0;}).forEach(function(b){
+    var ini=b.bulan===label;
+    if(!ini&&!b.preferensi)return; // bulan lain: hanya preferensi yang berlaku
+    var x=ambil(b.nomor,b.baru?'Nomor baru':'Dicatat');
+    if(x&&b.preferensi)x.pref=b.preferensi;
+    if(!ini)return;
+    if(x){
+      if(b.baru)x.tambahan=true;
+      if(b.indikasi)x.ind=b.indikasi==='Need check'?'':b.indikasi;
+      if(b.nama)x.nama=b.nama;
+      if(b.hasil){x.st=b.hasil;if(b.hasil==='Tidak respon')x.hari[cek27Hari_(b.waktu)]=1;else x.hari={};}
+    }
+    if(b.status){cari.status=b.status;cari.link=b.link||'';}
+    if(b.alternatif){var a=ambil(b.alternatif,'Alternatif');a.tambahan=true;cari.alt=b.alternatif;}
+  });
+  urut.forEach(function(x){
+    x.tgl=x.st==='Tidak respon'?Object.keys(x.hari).length:0;
+    x.user=CEK27_USER_.indexOf(x.ind)>=0;
+    x.bukan=!!x.ind&&!x.user;
+    x.dummy=isBlastDummyPhone(x.nomor);
+    x.buntu=x.tgl>=3||x.bukan||x.pref==='Stop'||x.dummy;
+    x.wajib=!!x.st||x.tambahan; // setiap nomor yang dicoba atau ditambah
+  });
+  function hidup(x){return x.st==='Respon'||x.st==='Dipakai deal';}
+  var calon=urut.filter(function(x){return(bayar?x.st==='Dipakai deal'&&!!x.ind:hidup(x)&&x.user)&&!!x.nama;});
+  var ok=calon.filter(function(x){return x.ind!=='Unidentified';})[0]||calon[0]||null;
+  var kurang=[];
+  urut.forEach(function(x){
+    if(!x.wajib)return;
+    if(!x.nama)kurang.push('nama kontak WA '+x.nomor);
+    if(!x.ind)kurang.push('hasil cek '+x.nomor);
+  });
+  // 25 Des (operator): semua nomor Stop -> tidak dikategorikan, cari nomor lain lalu tandai Bebas / Renewal saja.
+  function stopSemua(d){return d.length>0&&d.every(function(x){return x.pref==='Stop';});}
+  var semuaStop=stopSemua(urut.filter(function(x){return!x.dummy;}));
+  var asalStop=!bayar&&stopSemua(urut.filter(function(x){return!x.dummy&&!x.tambahan;}));
+  if(asalStop)urut.forEach(function(x){if(x.tambahan&&!x.dummy&&!x.pref)kurang.push('preferensi '+x.nomor);});
+  var adaUser=urut.some(function(x){return hidup(x)&&x.user;});
+  var buntu=urut.every(function(x){return x.buntu;});
+  var perlu=!bayar&&(semuaStop||(!adaUser&&(buntu||urut.some(function(x){return x.st==='Tidak respon'||x.bukan;}))));
+  if(perlu){
+    if(!cari.status)kurang.push('status pencarian');
+    else if(!cek27Sedang_(cari.status)&&!cek27Link_(cari.link))kurang.push('link bukti');
+  }
+  var status='belum',kategori=null;
+  if(!kurang.length&&!(perlu&&cek27Sedang_(cari.status))){
+    if(ok)status='selesai';
+    else if(!bayar&&buntu&&cari.status&&!cek27Sedang_(cari.status)&&(!/^Nomor (alternatif )?ditemukan/.test(cari.status)||urut.some(function(x){return x.tambahan;}))){
+      status='tanpaRespon';
+      if(semuaStop)kategori=null;
+      else if(urut.some(function(x){return x.st==='Tidak respon'&&!x.bukan;}))kategori=['NO RESPONSE','NO RESPONSE'];
+      else kategori=['NOMOR TIDAK VALID',urut.some(function(x){return x.ind==='Internal sales'||x.ind==='Nomor sales';})?'NOMOR SALES'
+        :urut.some(function(x){return x.ind==='Internal selain sales'||x.ind==='Nomor internal';})?'NOMOR INTERNAL':'Nomor lain tidak ditemukan'];
+    }
+  }
+  var unid=status==='selesai'&&ok.ind==='Unidentified';
+  var tugas='-';
+  if(unid)tugas='Pastikan Owner/PIC, lalu perbarui indikasi';
+  else if(status==='belum'){
+    var jenis=['nama kontak WA','hasil cek','preferensi','status pencarian','link bukti'].filter(function(j){return kurang.some(function(k){return k.indexOf(j)===0;});});
+    var coba=urut.reduce(function(m,x){return x.tgl<3&&x.tgl>m?x.tgl:m;},0);
+    if(semuaStop&&!bayar)tugas='Semua nomor Stop: cari nomor lain yang boleh dihubungi'+(jenis.length?' (lengkapi: '+jenis.join(', ')+')':'');
+    else if(jenis.length)tugas='Lengkapi: '+jenis.join(', ');
+    else if(bayar)tugas='Tandai nomor yang dipakai deal';
+    else if(perlu&&cek27Sedang_(cari.status))tugas='Masih mencari nomor alternatif'+(coba?' (tidak respon '+coba+' dari 3 tanggal)':'');
+    else if(coba)tugas='Tidak respon '+coba+' dari 3 tanggal, coba lagi';
+    else tugas='Hubungi nomornya, klik Respon / Tidak respon';
+  }
+  return{nomor:urut,cari:cari,semuaStop:semuaStop,asalStop:asalStop,perlu:perlu,buntu:buntu,kurang:kurang,status:status,unid:unid,ok:ok,kategori:kategori,tugas:tugas};
+}
+function cek27Html_(r){
+  return'<div id="cek27" style="margin:-4px 0 12px;border:1px solid var(--bdr);border-radius:var(--rs);padding:8px 10px">'
+    +'<div style="font-size:13px;font-weight:700">📞 Cek nomor</div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-bottom:4px">'+(r.paymentStatus==='paid'?'Sudah bayar: tandai nomor yang dipakai sampai deal.':'Hubungi nomornya, klik Respon atau Tidak respon, isi datanya, lalu Simpan nomor. Satu nomor user yang respon sudah cukup.')+'</div>'
+    +'<div id="cek27-daftar" style="font-size:12px;color:var(--tx3)">Memuat nomor...</div>'
+    +'<div id="nomor-stop-info" style="font-size:11px;color:var(--tx3)"></div>'
+    +'<div id="cek27-tambah" style="display:none;margin-top:8px"><button type="button" class="btn btn-sec" data-a="buka" style="font-size:12px;padding:3px 10px">+ Nomor baru</button>'
+    +'<div id="cek27-isian" style="display:none;margin-top:6px"><label>Nomor baru <span style="color:var(--red)">*wajib</span></label><div style="display:flex;gap:6px;align-items:flex-start">'
+    +'<input type="text" inputmode="numeric" id="cek27-nb" placeholder="628xxxxxxxxxx (hanya angka)" style="margin-bottom:0;flex:1">'
+    +'<button type="button" class="btn btn-blu" data-a="tambah" style="font-size:12px">Tambah</button></div><div id="cek27-nbgalat" style="color:var(--red);font-size:12px"></div></div></div>'
+    +'<div id="cek27-cari"></div><div id="cek27-hasil"></div></div>';
+}
+function cek27Ikat_(r){
+  var kotak=document.getElementById('cek27');
+  if(!kotak)return;
+  var kunci=nomorBulanKunci_(r),label=cek27Label_(kunci),bayar=r.paymentStatus==='paid';
+  var baris=null,h=null,draf={},cariDraf=null,sibuk=false;
+  function masih(){return document.getElementById('cek27')===kotak;}
+  function el(id){return document.getElementById(id);}
+  // Kotor = ada yang BENAR-BENAR akan tersimpan beda. Isian yang dihapus lagi atau dikembalikan tidak menahan Simpan utama.
+  function berubah(n){
+    var d=draf[n],x=h&&satu(n);if(!d||!x)return false;
+    var nama=String(d.nama||'').trim();
+    return!!(d.hasil||(nama&&nama!==x.nama)||(d.ind&&d.ind!==x.ind)||(d.pref&&d.pref!==x.pref));
+  }
+  function altAwal(){var t=h.nomor.filter(function(x){return x.tambahan;});return h.cari.alt||(t.length?t[t.length-1].nomor:'');}
+  function cariBerubah(){
+    if(!cariDraf||!h)return false;
+    var c=cariDraf,st=c.status!==undefined?c.status:h.cari.status;
+    if(!st)return false;
+    return st!==h.cari.status
+      ||(!cek27Sedang_(st)&&!!c.link&&c.link.trim()!==''&&c.link.trim()!==h.cari.link)
+      ||(st==='Nomor alternatif ditemukan'&&!!c.alt&&c.alt!==altAwal());
+  }
+  kotak.kotor=function(){return Object.keys(draf).some(berubah)||cariBerubah();};
+  function satu(n){return h.nomor.filter(function(x){return x.nomor===n;})[0];}
+  function nilai(x,f){var d=draf[x.nomor];if(d&&d[f]!==undefined)return d[f];return f==='hasil'?x.st:f==='alasan'?'':x[f];}
+  function opsi(daftar,v){
+    if(v&&daftar.indexOf(v)<0)daftar=daftar.concat([v]); // nilai lama tetap tampil
+    return'<option value="">— pilih —</option>'+daftar.map(function(o){return'<option value="'+engEsc(o)+'"'+(o===v?' selected':'')+'>'+engEsc(o)+'</option>';}).join('');
+  }
+  function tombol(n,a,teks,aktif,warna){
+    return'<button type="button" class="btn '+(aktif?warna:'btn-sec')+'" data-a="'+a+'" data-p="'+engEsc(n)+'" style="font-size:11px;padding:2px 9px">'+teks+'</button>';
+  }
+  function baris1(x){
+    var n=x.nomor,hasil=nilai(x,'hasil'),ind=nilai(x,'ind'),pref=nilai(x,'pref'),d=draf[n];
+    var out='<div style="border-top:1px solid var(--bdr);padding:8px 0;color:var(--tx)">'
+      +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px"><span style="font-weight:700">'+engEsc(n)+'</span>'
+      +'<span style="font-size:11px;color:var(--tx3)">'+engEsc(x.sumber)+'</span>'
+      +(x.dummy?' <span class="dummy-flag">🚫 Dummy</span>':'')+(gcFlagMap[n]?' '+gcWatchlistBadge(n):'')
+      +'<span style="flex:1"></span>'
+      +tombol(n,'wa','Cek WA',false,'')
+      +tombol(n,'respon',bayar?'Dipakai deal':'Respon',hasil==='Respon'||hasil==='Dipakai deal','btn-grn')
+      +tombol(n,'tidak','Tidak respon',hasil==='Tidak respon','btn-red')+'</div>'
+      +'<div class="nomor-stop" data-p="'+engEsc(n)+'" style="font-size:11px;font-weight:700;color:var(--red)">'+(kotak.nomorStop&&kotak.nomorStop[n]?'⛔ STOP: jangan dihubungi (bisa diisi dari outlet lain).':'')+'</div>';
+    if(x.tgl)out+='<div style="font-size:11px;color:var(--tx3);margin-bottom:4px">Tidak respon di '+x.tgl+' tanggal berbeda (perlu 3).</div>';
+    if(x.wajib||(d&&d.hasil)){
+      out+='<label>Nama kontak WA <span style="color:var(--red)">*wajib</span></label>'
+        +'<input type="text" maxlength="100" data-f="nama" data-p="'+engEsc(n)+'" value="'+engEsc(nilai(x,'nama'))+'" placeholder="nama yang tampil di WA; tulis - bila tidak ada" style="margin-bottom:6px">'
+        +'<label>Hasil cek GetContact Indikasi <span style="color:var(--red)">*wajib</span></label><select data-f="ind" data-p="'+engEsc(n)+'" style="margin-bottom:6px">'+opsi(CEK27_IND_,ind)+'</select>';
+      if(ind==='Unidentified')out+='<div style="font-size:12px;background:var(--pril);border:1px solid var(--pri);border-radius:var(--rs);padding:6px 8px;margin-bottom:6px">'+CEK27_UNID_+'</div>';
+    }
+    if(x.ind==='Internal sales'||x.ind==='Nomor sales'){
+      var w=cek27GcData_(n);
+      out+='<div style="font-size:12px;margin-bottom:6px">Watchlist GC: <strong>'+engEsc(cek27GcTeks_(w))+'</strong>'
+        +(w?'':' <button type="button" class="btn btn-sec" data-a="gc" data-p="'+engEsc(n)+'" style="font-size:11px;padding:1px 8px">Input ke Watchlist GC</button>')+'</div>';
+    }
+    out+='<label>Preferensi kontak (semua bulan)'+(h.asalStop&&x.tambahan?' <span style="color:var(--red)">*wajib: Bebas atau Renewal saja</span>':'')+'</label><select data-f="pref" data-p="'+engEsc(n)+'" style="margin-bottom:6px">'+opsi(NOMOR_PREF_,pref)+'</select>';
+    if(d&&d.pref!==undefined&&d.pref&&d.pref!==x.pref)out+='<label>Alasan preferensi <span style="color:var(--red)">*wajib</span></label><input type="text" maxlength="200" data-f="alasan" data-p="'+engEsc(n)+'" value="'+engEsc(nilai(x,'alasan'))+'" style="margin-bottom:6px">';
+    return out+'<button type="button" class="btn btn-blu" data-a="simpan" data-p="'+engEsc(n)+'" style="font-size:12px;padding:3px 12px'+(berubah(n)?'':';display:none')+'">Simpan nomor</button></div>';
+  }
+  function gambarCari(){
+    var w=el('cek27-cari');
+    if(!h.perlu){cariDraf=null;w.innerHTML='';return;}
+    var d=cariDraf||{},st=d.status!==undefined?d.status:h.cari.status,link=d.link!==undefined?d.link:h.cari.link;
+    var alt=d.alt!==undefined?d.alt:altAwal();
+    var out='<div style="margin-top:8px;background:var(--pril);border:1px solid var(--pri);border-radius:var(--rs);padding:8px 10px">'
+      +'<div style="font-weight:700;font-size:12px">'+(h.semuaStop?'Semua nomor ditandai Stop. Cari nomor lain yang boleh dihubungi.':h.buntu?'Belum ada nomor user. Cari nomor alternatif.':'Belum ada respon. Sambil mencoba lagi (sampai 3 tanggal), cari nomor alternatif.')+'</div>'
+      +'<div style="font-size:11px;color:var(--tx3);margin-bottom:6px">'+(h.semuaStop?'Tambahkan lewat "+ Nomor baru", lalu tandai Preferensi Bebas atau Renewal saja.':'Minta nomor Owner/PIC, atau tanyakan ke sales. Catat usahanya di sini.')+'</div>'
+      +'<label>Status pencarian <span style="color:var(--red)">*wajib</span></label><select id="cek27-st" data-c="status" style="margin-bottom:6px">'+opsi(CEK27_CARI_,st)+'</select>';
+    if(st&&!cek27Sedang_(st))out+='<label>Link bukti <span style="color:var(--red)">*wajib</span></label><input type="text" data-c="link" value="'+engEsc(link)+'" placeholder="https://..." style="margin-bottom:6px">';
+    if(st==='Nomor alternatif ditemukan')out+='<label>Nomor alternatif/baru <span style="color:var(--red)">*wajib</span></label><input type="text" inputmode="numeric" data-c="alt" value="'+engEsc(alt)+'" placeholder="628xxxxxxxxxx (hanya angka)" style="margin-bottom:6px">';
+    out+='<button type="button" class="btn btn-blu" data-a="simpancari" style="font-size:12px;padding:3px 12px'+(cariBerubah()?'':';display:none')+'">Simpan status</button></div>';
+    w.innerHTML=out;
+  }
+  function gambarHasil(){
+    var judul=h.status==='belum'?'Belum selesai':h.semuaStop?'Selesai · semua nomor Stop':h.status==='selesai'?'Selesai':'Selesai tanpa respon user';
+    var warna=h.status==='belum'?'var(--redl)':'var(--grnl)';
+    var out='<div style="margin-top:8px;background:'+warna+';border-radius:var(--rs);padding:8px 10px;font-size:12px"><div style="font-weight:700">Status cek (yang sudah tersimpan): '+judul+'</div>';
+    if(cek27Jenis_(h))out+='<div>'+cek27JenisLabel_(h)+'</div>';
+    if(h.status==='belum')out+='<div>'+engEsc(h.kurang.length?'Lengkapi: '+h.kurang.join(', '):h.tugas)+'</div>';
+    if(h.status==='selesai'){
+      if(bayar)out+='<div>Nomor deal: '+engEsc(h.ok.nomor)+' ('+engEsc(h.ok.ind)+')</div>';
+      out+='<div>Kategori: RESPON POSITIF / NEGATIF, sesuai isi obrolan.</div>';
+      if(h.unid)out+='<div>Masuk daftar Unidentified: pastikan Owner/PIC.</div>';
+    }
+    if(h.semuaStop&&h.status==='tanpaRespon')out+='<div>Tidak ada usulan kategori: nomor tidak boleh dihubungi, bukan tidak valid. Pilih sendiri.</div>';
+    if(h.kategori)out+='<div>Usulan Kategori / Detail: <strong>'+h.kategori[0]+' / '+h.kategori[1]+'</strong> <button type="button" class="btn btn-sec" data-a="usul" style="font-size:11px;padding:1px 8px">Pakai usulan</button></div>';
+    el('cek27-hasil').innerHTML=out+'</div>';
+  }
+  function gambar(){
+    if(!masih())return;
+    el('cek27-daftar').innerHTML=h.nomor.length?h.nomor.map(baris1).join(''):'Outlet ini belum punya nomor. Tambahkan lewat "+ Nomor baru".';
+    el('cek27-tambah').style.display='';
+    gambarCari();gambarHasil();
+  }
+  function muat(){
+    return nomorPanggil_({action:'nomorBaca',bulan:kunci,outletId:String(r.outletId||'')}).then(function(j){
+      if(!masih())return;
+      if(!Array.isArray(j.baris))throw new Error('server nomor belum diperbarui');
+      baris=j.baris;h=cek27Hitung_(nomorKasus_(r,r.response||{}),baris,label,bayar);
+      gambar();
+      var tunggu=nomorStopMuat_(kotak);
+      if(tunggu)tunggu.then(function(){
+        if(!masih()||!kotak.nomorStop)return;
+        Array.prototype.forEach.call(kotak.querySelectorAll('.nomor-stop'),function(e){e.textContent=kotak.nomorStop[e.getAttribute('data-p')]?'⛔ STOP: jangan dihubungi (bisa diisi dari outlet lain).':'';});
+      });
+    }).catch(function(e){
+      if(!masih())return;
+      el('cek27-daftar').innerHTML='<div style="color:var(--red)">⚠ Catatan nomor gagal dimuat ('+engEsc(e.message)+'). Tutup lalu buka lagi.</div>';
+    });
+  }
+  function kirim(isi,tombolnya,sesudah){
+    if(sibuk)return;sibuk=true;
+    var teks=tombolnya.textContent;tombolnya.disabled=true;tombolnya.textContent='⏳ Menyimpan...';
+    isi.action='nomorSimpan';isi.bulan=kunci;isi.outletId=String(r.outletId||'');
+    return nomorPanggil_(isi).then(function(){
+      sibuk=false;
+      if(sesudah)sesudah();
+      toast('Tersimpan.',2500);
+      cek27Segarkan_();
+      return muat();
+    }).catch(function(e){
+      sibuk=false;
+      toast('⚠ GAGAL menyimpan nomor: '+e.message+(e.serverRejected?'. Tidak tersimpan.':'. Belum tentu tersimpan: buka ulang kasus ini untuk memeriksa.'),7000);
+      tombolnya.disabled=false;tombolnya.textContent=teks;
+    });
+  }
+  function ubah(t){
+    var c=t.getAttribute('data-c');
+    if(c){
+      if(!cariDraf)cariDraf={};cariDraf[c]=t.value;
+      var b=kotak.querySelector('[data-a="simpancari"]');if(b)b.style.display=cariBerubah()?'':'none';
+      return c==='status';
+    }
+    var f=t.getAttribute('data-f'),p=t.getAttribute('data-p');
+    if(!f||!p)return false;
+    (draf[p]=draf[p]||{})[f]=t.value;
+    var s=kotak.querySelector('[data-a="simpan"][data-p="'+p+'"]');if(s)s.style.display=berubah(p)?'':'none';
+    return t.tagName==='SELECT';
+  }
+  kotak.addEventListener('input',function(e){if(h&&e.target.tagName!=='SELECT')ubah(e.target);});
+  kotak.addEventListener('change',function(e){if(h&&e.target.tagName==='SELECT'&&ubah(e.target))gambar();});
+  kotak.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.id==='cek27-nb'){e.preventDefault();kotak.querySelector('[data-a="tambah"]').click();}});
+  kotak.addEventListener('click',function(e){
+    var t=e.target.closest?e.target.closest('[data-a]'):e.target;if(!t||!h)return;
+    var a=t.getAttribute('data-a'),p=t.getAttribute('data-p');
+    if(a==='wa'){
+      var tanya=!kotak.nomorStop?'Tanda Stop nomor '+p+' belum bisa diperiksa. Tetap buka WhatsApp?'
+        :(kotak.nomorStop[p]?'⛔ Nomor '+p+' ditandai STOP: jangan dihubungi. Tetap buka WhatsApp?':'');
+      if(tanya&&!confirm(tanya))return;
+      window.open('https://wa.me/'+p,'_blank','noopener');return;
+    }
+    if(a==='respon'||a==='tidak'){
+      var v=a==='tidak'?'Tidak respon':bayar?'Dipakai deal':'Respon',d=draf[p]||{};
+      if(d.hasil===v){delete d.hasil;var y=satu(p);if(y&&!y.wajib){delete d.nama;delete d.ind;}if(!Object.keys(d).length)delete draf[p];else draf[p]=d;} // isian yang ikut tersembunyi dibuang
+      else{d.hasil=v;draf[p]=d;}
+      gambar();return;
+    }
+    if(a==='gc'){var y2=satu(p);if(y2)cek27InputGc_(p,y2.nama,r,function(){if(masih())gambar();});return;}
+    if(a==='buka'){el('cek27-isian').style.display='';el('cek27-nb').focus();return;}
+    if(a==='tambah'){
+      var mentah=el('cek27-nb').value,g=cek27Galat_(mentah,h.nomor.map(function(x){return x.nomor;}));
+      el('cek27-nbgalat').textContent=g;
+      if(g)return;
+      kirim({nomor:mentah,baru:true},t,function(){el('cek27-nb').value='';el('cek27-isian').style.display='none';});
+      return;
+    }
+    if(a==='simpan'){
+      var x=satu(p),dr=draf[p];if(!x||!dr)return;
+      var hasil=dr.hasil||'',nama=String(nilai(x,'nama')||'').trim(),ind=nilai(x,'ind')||'';
+      if(hasil&&(!nama||!ind)){toast('⚠ Isi Nama kontak WA dan Hasil cek GetContact dulu.',5000);return;}
+      var pref=dr.pref&&dr.pref!==x.pref?dr.pref:'',alasan=pref?String(dr.alasan||'').trim():'';
+      if(pref&&!alasan){toast('⚠ Isi alasan preferensi.',5000);return;}
+      var isi={nomor:p,hasil:hasil,indikasi:hasil||dr.ind!==undefined?ind:'',nama:hasil||dr.nama!==undefined?nama:'',preferensi:pref,alasan:alasan};
+      if(!(isi.hasil||isi.indikasi||isi.nama||isi.preferensi)){toast('Belum ada yang diubah.',3000);return;}
+      kirim(isi,t,function(){
+        delete draf[p];
+        if(hasil==='Respon'||hasil==='Dipakai deal'){var inp=el('resp-phone');if(inp&&!inp.dataset.masked)inp.value=p;}
+      });
+      return;
+    }
+    if(a==='simpancari'){
+      var st=kotak.querySelector('[data-c="status"]').value;
+      var linkEl=kotak.querySelector('[data-c="link"]'),altEl=kotak.querySelector('[data-c="alt"]');
+      var link=linkEl?linkEl.value.trim():'',alt=altEl?altEl.value:'';
+      if(!st){toast('⚠ Pilih status pencarian.',4000);return;}
+      if(!cek27Sedang_(st)&&!cek27Link_(link)){toast('⚠ Link bukti wajib, diawali https://',5000);return;}
+      if(altEl){var ga=cek27Galat_(alt,[]);if(ga){toast('⚠ Nomor alternatif: '+ga,6000);return;}}
+      var pokok=h.nomor.length?h.nomor[0].nomor:alt;
+      if(!pokok){toast('⚠ Tambahkan nomor dulu lewat "+ Nomor baru".',5000);return;}
+      kirim({nomor:pokok,status:st,link:link,alternatif:altEl?alt:''},t,function(){cariDraf=null;});
+      return;
+    }
+    if(a==='usul'&&h.kategori){
+      var k=el('resp-cat');if(!k)return;
+      k.value=h.kategori[0];k.dispatchEvent(new Event('change'));
+      var dt=el('resp-detail');if(dt){dt.value=h.kategori[1];dt.dispatchEvent(new Event('change'));}
+      toast('Kategori diisi. Klik Simpan di bawah untuk menyimpan.',3000);
+    }
+  });
+  muat();
+}
+// ── Tab "Cek Nomor": daftar kerja per bulan. Agen: miliknya; leader: semua. ──
+var cek27SalesPilih_='belum',cek27Saring_='belum',cek27BulanPilih_='',cek27AgenPilih_='',cek27Tampil_=100,_cek27Seq=0,_cek27Data=null;
+// adaCatatan: outlet sudah punya isian cek nomor bulan ini; jangan hilang hanya karena nomornya lalu masuk Watchlist GC.
+// Watchlist berkategori "User" (Indikasi User / Fix User) adalah nomor user asli, tidak pernah mengeluarkan outlet.
+function cek27DiWatchlist_(r){
+  return[r.phone,r.response&&r.response.updatedPhone].some(function(p){var w=p&&gcFlagMap[normPhone(p)];return!!w&&!/user/i.test(String(w.category||''));});
+}
+function cek27Masuk_(r,adaCatatan){
+  var a=String(r.assignedAgent||'').trim();
+  if(!r.outletId||!a||/^(bukan renewal|deleted|akun internal|recurring|unassigned)$/i.test(a))return false;
+  var res=r.response||{},bayar=r.paymentStatus==='paid',auto=computeAutoPaidResponse(r);
+  if(res.category==='BUKAN RENEWAL')return false;
+  if(res.category==='RESPON NEGATIF'&&!bayar)return false;
+  if(bayar&&(res.detail==='PAID SELF ONBOARD'||(auto&&auto.detail==='PAID SELF ONBOARD')))return false;
+  return!!adaCatatan||!cek27DiWatchlist_(r);
+}
+// ── Nomor internal sales: sudah atau belum ada di Watchlist GC (tab Watchlist GC yang sudah ada). ──
+function cek27GcData_(n){var k=normPhone(n);return gcWatchlistData.filter(function(w){return normPhone(w.phone)===k;})[0]||null;}
+function cek27GcTeks_(w){return!w?'Belum input':w.resolvedAt?'Sudah (sudah di-resolve)':w.category===GC_NEEDCHECK_KATEGORI?'Di antrean Perlu Cek':'Sudah: '+w.category;}
+// Satu baris per nomor (nomor sales sering sama di banyak outlet).
+function cek27Sales_(daftar){
+  var peta={},urut=[];
+  daftar.forEach(function(x){
+    x.h.nomor.forEach(function(n){
+      if(n.ind!=='Internal sales'&&n.ind!=='Nomor sales')return;
+      var s=peta[n.nomor];
+      if(!s){s=peta[n.nomor]={nomor:n.nomor,nama:'',r:x.r,outlet:[],agen:[]};urut.push(s);}
+      if(!s.nama&&n.nama&&n.nama!=='-')s.nama=n.nama;
+      if(s.outlet.indexOf(x.r.outletId)<0)s.outlet.push(x.r.outletId);
+      if(s.agen.indexOf(x.r.assignedAgent)<0)s.agen.push(x.r.assignedAgent);
+    });
+  });
+  urut.forEach(function(s){s.gc=cek27GcData_(s.nomor);});
+  return urut;
+}
+var cek27GcProses_={};
+function cek27GcSimpanLokal_(){
+  try{localStorage.setItem(GC_CACHE_KEY,JSON.stringify(gcWatchlistData));}catch(e){}
+  rebuildGcFlagMap();
+}
+// Server menimpa baris bernomor sama, jadi daftar dibaca ulang dari server tepat sebelum menulis (sesudah antrean tulis
+// browser ini selesai). Gagal baca = tidak menulis. Gagal tulis = tidak diantre ulang, tidak dianggap sudah masuk.
+function cek27InputGc_(n,nama,r,selesai){
+  if(cek27GcProses_[n])return false;
+  if(cek27GcData_(n)){toast('Nomor ini sudah ada di Watchlist GC.',4000);return false;}
+  var label=nama&&nama!=='-'?String(nama):'';
+  if(!confirm('Masukkan '+n+(label?' ('+label+')':'')+' ke Watchlist GC sebagai "Internal - Sales"?\nLangsung aktif di semua akun.'))return false;
+  var isi={phone:n,label:label,category:'Internal - Sales',outletId:String((r&&r.outletId)||''),outletName:String((r&&r.outletName)||'')};
+  cek27GcProses_[n]=1;
+  toast('Memeriksa Watchlist GC terbaru di server...',8000);
+  return _wbChain.then(function(){return _gasGet('gcwatchlist',60000);}).then(function(json){
+    if(!json||json.ok!==true||!Array.isArray(json.data)||!json.data.length)throw new Error('daftar Watchlist GC dari server tidak terbaca');
+    gcWatchlistData=json.data;cek27GcSimpanLokal_();
+    if(cek27GcData_(n)){toast('Nomor ini sudah diisi di Watchlist GC (oleh orang lain atau sebelumnya). Tidak ditimpa.',7000);return;}
+    return _gasPost(Object.assign({action:'writeGcWatchlist'},isi)).then(function(){
+      gcWatchlistData.push(Object.assign(isi,{status:'Done',flaggedBy:Auth.getActive(),flaggedAt:new Date().toISOString(),resolvedAt:''}));
+      cek27GcSimpanLokal_();
+      toast('Masuk Watchlist GC.',3000);
+    });
+  }).catch(function(e){
+    toast('⚠ Belum masuk Watchlist GC: '+((e&&e.message)||'gagal')+'. Coba lagi.',8000);
+  }).then(function(){delete cek27GcProses_[n];if(selesai)selesai();});
+}
+// recs: kasus satu bulan yang sudah disaring; baris: baris server bulan itu (+ preferensi).
+function cek27Daftar_(recs,baris,label){
+  var per={};
+  (baris||[]).forEach(function(b){(per[b.outletId]=per[b.outletId]||[]).push(b);});
+  return recs.map(function(r){
+    var bayar=r.paymentStatus==='paid';
+    return{r:r,bayar:bayar,h:cek27Hitung_(nomorKasus_(r,r.response||{}),per[r.outletId]||[],label,bayar)};
+  });
+}
+var CEK27_SARING_=[['belum','Belum selesai',function(x){return x.h.status==='belum';}],
+  ['selesai','Selesai',function(x){return x.h.status!=='belum';}],
+  ['unid','Unidentified',function(x){return x.h.unid;}],
+  ['deal','Sudah bayar, nomor deal belum ada',function(x){return x.bayar&&x.h.status==='belum';}],
+  ['cari','Masih mencari nomor (minta Pemilik/PIC atau sales)',function(x){return x.h.perlu&&cek27Sedang_(x.h.cari.status);}],
+  ['stop','Semua nomor Stop',function(x){return x.h.semuaStop;}],
+  ['internal','Hanya nomor internal',function(x){return cek27Jenis_(x.h)==='internal';}],
+  ['invalid','Hanya nomor tidak valid',function(x){return cek27Jenis_(x.h)==='invalid';}]];
+function cek27Persen_(n,total){return total?Math.floor(n*100/total):0;}
+function cek27Meter_(p,lebar){return'<span style="display:inline-block;width:'+lebar+';height:8px;background:var(--pril);border-radius:6px;overflow:hidden;vertical-align:middle"><span style="display:block;height:100%;width:'+p+'%;background:var(--grn)"></span></span>';}
+function cek27Segarkan_(){_cek27Data=null;if(currentTab==='ceknomor')renderCekNomor();}
+function renderCekNomor(){
+  var el=document.getElementById('tab-content');
+  var d=Store.get();
+  var recs2027=y27Visible_()?y27Recs_(d):[];
+  var bulanAda=Y27_BULAN_.filter(function(b){return recs2027.some(function(r){return r.bulan===b;});});
+  if(!bulanAda.length){el.innerHTML='<div class="card" style="padding:16px">Data kasus 2027 belum ada di browser ini. Muat dulu data 2027, lalu buka tab ini lagi.</div>';return;}
+  if(bulanAda.indexOf(cek27BulanPilih_)<0){var kini=y27BulanKini_();cek27BulanPilih_=bulanAda.indexOf(kini)>=0?kini:bulanAda[0];}
+  var bulan=cek27BulanPilih_,me=Auth.getActive(),sup=Auth.isSuperior(),kunci=me+'|'+bulan;
+  var kepala='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><strong style="font-size:16px">📞 Cek Nomor</strong>'
+    +'<select id="cek27-bulan">'+bulanAda.map(function(b){return'<option value="'+b+'"'+(b===bulan?' selected':'')+'>'+cek27Label_(b)+'</option>';}).join('')+'</select>'
+    +'<span style="flex:1"></span><button type="button" class="btn btn-sec" id="cek27-ulang">🔄 Muat ulang</button></div>';
+  function pasangKepala(){
+    var s=document.getElementById('cek27-bulan');if(s)s.onchange=function(){cek27BulanPilih_=this.value;cek27Tampil_=100;renderCekNomor();};
+    var u=document.getElementById('cek27-ulang');if(u)u.onclick=function(){_cek27Data=null;renderCekNomor();};
+  }
+  if(!_cek27Data||_cek27Data.kunci!==kunci){
+    el.innerHTML=kepala+'<div class="card" style="padding:16px">Memuat catatan nomor...</div>';pasangKepala();
+    var seq=++_cek27Seq;
+    nomorPanggil_({action:'nomorDaftar',bulan:bulan},60000).then(function(j){
+      if(!Array.isArray(j.baris))throw new Error('balasan server tidak sah');
+      if(seq!==_cek27Seq||currentTab!=='ceknomor')return;
+      _cek27Data={kunci:kunci,baris:j.baris};renderCekNomor();
+    }).catch(function(e){
+      if(seq!==_cek27Seq||currentTab!=='ceknomor')return;
+      el.innerHTML=kepala+'<div class="card" style="padding:16px;color:var(--red)">⚠ Catatan nomor gagal dimuat ('+engEsc(e.message)+'). Daftar tidak ditampilkan supaya tidak salah hitung. Klik Muat ulang.</div>';pasangKepala();
+    });
+    return;
+  }
+  var label=cek27Label_(bulan),catat={};
+  _cek27Data.baris.forEach(function(b){if(b.bulan===label&&(b.indikasi||b.hasil||b.status||b.baru))catat[b.outletId]=1;});
+  var recs=recs2027.filter(function(r){return r.bulan===bulan&&(sup||r.assignedAgent===me)&&cek27Masuk_(r,catat[r.outletId]);});
+  var semua=cek27Daftar_(recs,_cek27Data.baris,label);
+  var agen=[];semua.forEach(function(x){if(agen.indexOf(x.r.assignedAgent)<0)agen.push(x.r.assignedAgent);});agen.sort();
+  if(!sup||agen.indexOf(cek27AgenPilih_)<0)cek27AgenPilih_='';
+  var pilihan=semua.filter(function(x){return!cek27AgenPilih_||x.r.assignedAgent===cek27AgenPilih_;});
+  var sel=pilihan.filter(CEK27_SARING_[1][2]).length,pc=cek27Persen_(sel,pilihan.length);
+  var saring=CEK27_SARING_.filter(function(s){return s[0]===cek27Saring_;})[0]||CEK27_SARING_[0];
+  var tampil=pilihan.filter(saring[2]);
+  var out=kepala
+    +'<div class="card" style="padding:14px;margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px"><strong>Progres cek nomor '+cek27Label_(bulan)+'</strong><strong>'+pc+'% ('+sel+' dari '+pilihan.length+' outlet)</strong></div>'+cek27Meter_(pc,'100%')+'</div>'
+    +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px">'
+    +CEK27_SARING_.map(function(s){return'<button type="button" class="card" data-saring="'+s[0]+'" style="padding:10px;text-align:left;cursor:pointer;color:var(--tx)'+(s===saring?';border:2px solid var(--pri)':'')+'"><div style="font-size:22px;font-weight:700">'+pilihan.filter(s[2]).length+'</div>'+s[1]+'</button>';}).join('')+'</div>'
+    +'<div class="card" style="padding:12px;margin-bottom:10px;overflow-x:auto"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><strong style="flex:1">'+saring[1]+' ('+tampil.length+')</strong>'
+    +(sup?'<select id="cek27-agen"><option value="">Semua agen</option>'+agen.map(function(a){return'<option value="'+engEsc(a)+'"'+(a===cek27AgenPilih_?' selected':'')+'>'+engEsc(a)+'</option>';}).join('')+'</select>':'')+'</div>'
+    +'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="text-align:left"><th>Outlet</th><th>Agen</th><th>Bayar</th><th>Status cek</th><th>Yang harus dikerjakan</th><th></th></tr></thead><tbody>'
+    +(tampil.slice(0,cek27Tampil_).map(function(x){
+      var tag=x.h.status==='belum'?'<span class="badge badge-red">Belum selesai</span>':x.h.unid?'<span class="badge badge-yel">Selesai · Unidentified</span>':'<span class="badge badge-grn">Selesai</span>';
+      if(cek27Jenis_(x.h))tag+=' '+cek27JenisLabel_(x.h);
+      return'<tr style="border-top:1px solid var(--bdr)"><td style="padding:6px 8px 6px 0">'+engEsc(x.r.outletName||x.r.outletId)+'<div style="font-size:11px;color:var(--tx3)">'+engEsc(x.r.outletId)+'</div></td><td>'+engEsc(x.r.assignedAgent)+'</td><td>'+(x.bayar?'Sudah':'Belum')+'</td><td>'+tag+'</td><td>'+engEsc(x.h.tugas)+(x.h.perlu&&cek27Sedang_(x.h.cari.status)?'<div style="font-size:11px;color:var(--tx3)">Status pencarian: '+engEsc(x.h.cari.status)+'</div>':'')+'</td>'
+        +'<td><button type="button" class="btn btn-sec" data-buka="'+engEsc(x.r.id)+'" style="font-size:11px;padding:2px 10px">Update</button></td></tr>';
+    }).join('')||'<tr><td colspan="6" style="padding:8px 0">Tidak ada.</td></tr>')+'</tbody></table>'
+    +(tampil.length>cek27Tampil_?'<button type="button" class="btn btn-sec" id="cek27-lagi" style="margin-top:8px">Tampilkan 100 lagi</button>':'')+'</div>';
+  var sales=cek27Sales_(pilihan),belum=sales.filter(function(s){return!s.gc;}),sudah=sales.filter(function(s){return!!s.gc;});
+  var salesTampil=cek27SalesPilih_==='sudah'?sudah:belum;
+  out+='<div class="card" style="padding:12px;margin-bottom:10px;overflow-x:auto"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><strong style="flex:1">Nomor internal sales di Watchlist GC</strong>'
+    +[['belum','Belum input ('+belum.length+')'],['sudah','Sudah input ('+sudah.length+')']].map(function(t){return'<button type="button" class="btn '+(cek27SalesPilih_===t[0]?'btn-blu':'btn-sec')+'" data-sales="'+t[0]+'" style="font-size:11px;padding:2px 10px">'+t[1]+'</button>';}).join('')+'</div>'
+    +(gcWatchlistData.length?'':'<div style="color:var(--red);font-size:12px;margin-bottom:6px">⚠ Watchlist GC belum termuat, jadi status di bawah belum bisa dipercaya.</div>')
+    +'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="text-align:left"><th>Nomor</th><th>Nama kontak WA</th><th>Agen</th><th>Outlet</th><th>Watchlist GC</th><th></th></tr></thead><tbody>'
+    +(salesTampil.slice(0,cek27Tampil_).map(function(s){
+      return'<tr style="border-top:1px solid var(--bdr)"><td style="padding:6px 8px 6px 0;font-weight:600">'+engEsc(s.nomor)+'</td><td>'+engEsc(s.nama||'-')+'</td><td>'+engEsc(s.agen.join(', '))+'</td><td>'+s.outlet.length+' outlet</td><td>'+engEsc(cek27GcTeks_(s.gc))+'</td>'
+        +'<td>'+(s.gc?'':'<button type="button" class="btn btn-sec" data-gc="'+engEsc(s.nomor)+'" style="font-size:11px;padding:2px 10px">Input</button>')+'</td></tr>';
+    }).join('')||'<tr><td colspan="6" style="padding:8px 0">Tidak ada.</td></tr>')+'</tbody></table></div>';
+  if(sup){
+    out+='<div class="card" style="padding:12px;overflow-x:auto"><strong>Kelengkapan per agen</strong><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px"><thead><tr style="text-align:left"><th>Agen</th><th>Progres</th><th>Belum selesai</th><th>Unidentified</th><th>Masih mencari</th><th>Semua Stop</th></tr></thead><tbody>'
+      +agen.map(function(a){var x=semua.filter(function(y){return y.r.assignedAgent===a;}),n=x.filter(CEK27_SARING_[1][2]).length,p=cek27Persen_(n,x.length);
+        return'<tr style="border-top:1px solid var(--bdr)"><td style="padding:6px 8px 6px 0">'+engEsc(a)+'</td><td style="white-space:nowrap">'+cek27Meter_(p,'90px')+' '+p+'% ('+n+' dari '+x.length+')</td><td>'+x.filter(CEK27_SARING_[0][2]).length+'</td><td>'+x.filter(CEK27_SARING_[2][2]).length+'</td><td>'+x.filter(CEK27_SARING_[4][2]).length+'</td><td>'+x.filter(CEK27_SARING_[5][2]).length+'</td></tr>';}).join('')
+      +'</tbody></table></div>';
+  }
+  el.innerHTML=out;pasangKepala();
+  el.querySelectorAll('[data-saring]').forEach(function(b){b.onclick=function(){cek27Saring_=b.getAttribute('data-saring');cek27Tampil_=100;renderCekNomor();};});
+  el.querySelectorAll('[data-sales]').forEach(function(b){b.onclick=function(){cek27SalesPilih_=b.getAttribute('data-sales');renderCekNomor();};});
+  el.querySelectorAll('[data-gc]').forEach(function(b){b.onclick=function(){var s=belum.filter(function(y){return y.nomor===b.getAttribute('data-gc');})[0];if(s)cek27InputGc_(s.nomor,s.nama,s.r,function(){if(currentTab==='ceknomor')renderCekNomor();});};});
+  el.querySelectorAll('[data-buka]').forEach(function(b){b.onclick=function(){openResp(b.getAttribute('data-buka'));};});
+  var sa=document.getElementById('cek27-agen');if(sa)sa.onchange=function(){cek27AgenPilih_=this.value;cek27Tampil_=100;renderCekNomor();};
+  var lg=document.getElementById('cek27-lagi');if(lg)lg.onclick=function(){cek27Tampil_+=100;renderCekNomor();};
+}
+// ── "Lihat": semua nomor kasus ini, baca-saja (utama + alternatif). Hak lihat sama persis dengan nomorKasusHtml_:
+// pemilik kasus dan leader, tanpa pengecualian GetContact. Statis, jadi tetap tampil walau catatan nomor gagal dimuat.
+function lihatNomorHtml_(r){
+  var me=Auth.getActive();
+  if(!(Auth.isSuperior()||(me&&me===r.assignedAgent)))return'';
+  var daftar=nomorKasus_(r,r.response||{});
+  if(!daftar.length)return'';
+  return'<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bdr)">'
+    +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">📱 Semua nomor kasus ini ('+daftar.length+')</div>'
+    +'<div id="lihat-nomor">'+daftar.map(function(x){
+      return'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;padding:2px 0">'
+        +'<span style="font-weight:600">'+engEsc(x.nomor)+'</span>'
+        +'<span style="font-size:11px;color:var(--tx3)">'+engEsc(x.sumber)+'</span>'
+        +(isBlastDummyPhone(x.nomor)?' <span class="dummy-flag">🚫 Dummy</span>':'')
+        +(gcFlagMap[x.nomor]?' '+gcWatchlistBadge(x.nomor):'')
+        +'<span class="nomor-stop" data-p="'+engEsc(x.nomor)+'" style="flex-basis:100%;font-size:11px;font-weight:700;color:var(--red)"></span></div>';
+    }).join('')+'</div>'
+    +'<div id="lihat-nomor-info" style="font-size:11px;color:var(--tx3)"></div></div>';
+}
+var _lihatNomorSeq=0;
+function lihatNomorStop_(){
+  var kotak=document.getElementById('lihat-nomor');
+  var seq=++_lihatNomorSeq;
+  if(!kotak)return;
+  var els=[].slice.call(kotak.querySelectorAll('.nomor-stop')),info=document.getElementById('lihat-nomor-info');
+  function masih(){return seq===_lihatNomorSeq&&document.getElementById('lihat-nomor')===kotak;}
+  info.textContent='Memeriksa tanda Stop...';
+  return nomorPanggil_({action:'nomorCekPreferensi',numbers:els.map(function(el){return el.getAttribute('data-p');})}).then(function(j){
+    if(!Array.isArray(j.stop))throw new Error('bentuk');
+    if(!masih())return;
+    els.forEach(function(el){el.textContent=j.stop.indexOf(el.getAttribute('data-p'))>=0?'⛔ STOP: jangan dihubungi (bisa diisi dari outlet lain).':'';});
+    info.textContent='';
+  }).catch(function(){
+    if(masih())info.textContent='⚠ Tanda Stop gagal diperiksa. Jangan anggap nomor di atas bebas dihubungi.';
+  });
+}
+
 function openDetail(id){
   var d=Store.get();
   var r=findRec_(d,id);
@@ -11483,6 +12016,7 @@ function openDetail(id){
         }).join('')
         +'</div>';
     })()
+    +lihatNomorHtml_(r)
     +nomorLihatHtml_(r)
     // 22 Agu (operator): section Visit TC -- field TERPISAH (r.visitTC), bukan digabung ke Kategori/
     // Detail di atas (yang sumbernya blast response biasa). Flag "double" MUNCUL DI SINI kalau case
@@ -11526,6 +12060,7 @@ function openDetail(id){
       :'');
   openModal('detail-modal');
   nomorLihatMuat_(r);
+  lihatNomorStop_();
 }
 
 function openResp(id){
@@ -11610,7 +12145,7 @@ function openResp(id){
     +(canSeePhone
       ?'<input type="tel" id="resp-phone" value="'+(resp.updatedPhone||'')+'" placeholder="628xxx...">'
       :'<input type="tel" id="resp-phone" value="'+maskPhone(resp.updatedPhone)+'" disabled data-masked="1">')
-    +nomorKasusHtml_(r,resp)
+    +(cek27Aktif_(r)?cek27Html_(r):nomorKasusHtml_(r,resp))
     +'<label>Nama PIC</label>'
     +'<input type="text" id="resp-pic" value="'+(resp.namaPic||'')+'" placeholder="Nama PIC yang dihubungi">'
     +'<label>Status WA</label>'
@@ -11639,7 +12174,7 @@ function openResp(id){
     +npsReviewHtml
     +auditHtml;
 
-  nomorKasusIkat_(r);
+  if(cek27Aktif_(r))cek27Ikat_(r);else nomorKasusIkat_(r);
   // CLM-03: toggle textarea alasan reject cuma muncul kalau status=rejected dipilih
   UPSELL_PLATFORMS.forEach(function(p){
     var statusSel=document.getElementById('upsell-'+p.key+'-status');
@@ -11829,6 +12364,8 @@ function saveResp(){
   var r=findRec_(d,respTargetId);
   if(!r)return;
   if(y27WriteBlocked_(d,r))return; // 26 Okt: gerbang 6 (Jan27)
+  var ck=document.getElementById('cek27');
+  if(ck&&ck.kotor&&ck.kotor()){toast('⚠ Ada isian Cek nomor belum disimpan: klik Simpan nomor / Simpan status dulu.',6000);return;}
   var isSup=Auth.isSuperior();
   var me=Auth.getActive();
   var cat=document.getElementById('resp-cat').value;
@@ -11851,11 +12388,13 @@ function saveResp(){
   var f6Kep=Auth.isSuperior()?f6NpsKeputusan_((r.nps&&r.nps.evidence)||'',npsEvidenceIn):null;
   if(f6Kep===false)return;
   if(phone&&!isValidPhone(phone)){toast('Nomor HP tidak valid (min 10 digit)');return;}
+  // 25 Des: kasus 2027, nomor yang baru diketik harus 62 + angka saja (aturan sama dengan "+ Nomor baru").
+  if(phone&&cek27Aktif_(r)&&phone!==String((r.response&&r.response.updatedPhone)||'')){var gp=cek27Galat_(phone,[]);if(gp){toast('⚠ Nomor HP aktif: '+gp,6000);return;}}
   if(npsEvidenceIn&&npsEvidenceIn!==((r.nps&&r.nps.evidence)||'')&&!evidenceLooksLikeLink_(npsEvidenceIn)){toast('⚠ NPS: '+EVIDENCE_LINK_MSG,6000);return;}
   // 2 Okt (keputusan operator): wajib CUMA kalau field-nya genuinely kekliatan/editable
   // (!phoneEl.dataset.masked, canSeePhone=true) -- user yang field-nya disamarkan (nggak punya akses)
   // TETAP bisa save update lain tanpa kesandung field yang emang nggak bisa mereka edit.
-  if(!phoneEl.dataset.masked&&!phone){toast('⚠ Wajib input nomor HP yg aktif komunikasi dengan kamu');return;}
+  if(!phoneEl.dataset.masked&&!phone&&!(cek27Aktif_(r)&&(cat==='NO RESPONSE'||cat==='NOMOR TIDAK VALID'))){toast('⚠ Wajib input nomor HP yg aktif komunikasi dengan kamu');return;}
   var catFinal=cat||null;
   var detailFinal=detail||null;
 
