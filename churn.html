@@ -2545,7 +2545,7 @@ function npsKunci_(r){return engNpsOutletKey_(r.outletId||r.id)+'|'+String(r.nps
 function npsKunciBukti_(r){return engNpsOutletKey_(r.outletId||r.id)+'|bukti|'+String(r.nps.evidence||'').trim();}
 function npsY27Tambahan_(){
   if(!y27Visible_())return[];
-  var d=Store.get(),r27=d.records27||[];
+  var d=Store.get(),r27=y27Recs_(d);
   if(!r27.length)return[];
   var ada={};
   (d.records||[]).forEach(function(r){if(npsApprovedCount(r)){ada[npsKunci_(r)]=true;ada[npsKunciBukti_(r)]=true;}});
@@ -3273,10 +3273,118 @@ var Store={
 // Hanya My Worksheet dan Response Update yang punya pemilih tahun (2026/2027). Auto-Paid/Auto-TC TIDAK dijalankan untuk record 2027 (fase 1). Jan27 hanya terlihat
 // leader sampai JAN27_AGENT_ENABLED = true (canary; dibalik setelah QA lolos, Rabu sore bila lima gerbang lolos).
 var JAN27_AGENT_ENABLED=true;
-var wsYear='26',respYear='26',_y27Syncing=false;
+var wsYear='all',respYear='all',_y27Syncing=false;
 function y27Visible_(){return Auth.isSuperior()||JAN27_AGENT_ENABLED;}
+// ── Tahap 1 (24 Des): leader memuat SEMUA bulan 2027; agen tetap Jan27. d.records27 hanyalah salinan server, jadi aman dibuang/dimuat ulang.
+var Y27_BULAN_=['Jan27','Feb27','Mar27','Apr27','May27','Jun27','Jul27','Aug27','Sep27','Oct27','Nov27','Dec27'];
+var _y27Muat=null; // {i,n,mon} selama "muat semua" berjalan (penunjuk kemajuan)
+function y27Jan_(r){return String(r.cohortMonths||r.bulan||'').split(',').indexOf('Jan27')>=0;}
+// ── Tahap 2 (24 Des): selain leader melihat 3 bulan: WIB-1, berjalan, +1. Sebelum 4 Jan 00:00 WIB tetap Jan27 saja (1-3 Jan beku).
+var Y27_AGEN_BUKA_DARI_=Date.UTC(2027,0,3,17,0,0);
+// Jam: jam perangkat + selisih terhadap jam server (dari responsesDelta). Selisih lebih tua dari 24 jam, atau jam perangkat mundur, diabaikan.
+var Y27_SELISIH_KEY_='klopos_y27_selisih';
+function y27CatatSelisih_(serverNow){
+  var n=Number(serverNow),t=Date.now();if(!n||!isFinite(n))return;
+  try{localStorage.setItem(Y27_SELISIH_KEY_,JSON.stringify({s:n-t,t:t}));}catch(e){}
+}
+function y27SekarangMs_(){
+  var t=Date.now();
+  try{var x=JSON.parse(localStorage.getItem(Y27_SELISIH_KEY_)||'null');if(x&&isFinite(x.s)&&t-x.t>=0&&t-x.t<=86400000)return t+x.s;}catch(e){}
+  return t;
+}
+function y27Jendela_(){
+  var t=y27SekarangMs_();if(t<Y27_AGEN_BUKA_DARI_)return['Jan27'];
+  var w=new Date(t+7*3600000),ini=w.getUTCFullYear()*12+w.getUTCMonth();
+  return Y27_BULAN_.filter(function(b,i){return Math.abs(2027*12+i-ini)<=1;});
+}
+// Bulan berjalan di dalam jendela (untuk browser tanpa IndexedDB: hanya bulan ini yang dimuat).
+function y27BulanKini_(){var w=new Date(y27SekarangMs_()+7*3600000),j=y27Jendela_();return Y27_BULAN_[(w.getUTCFullYear()-2027)*12+w.getUTCMonth()]||j[j.length-1];}
+function y27Dalam_(r,j){return String(r.cohortMonths||r.bulan||'').split(',').some(function(m){return j.indexOf(m)>=0;});}
+// Varian A: sesudah dibuka semua bulan 2027 terlihat (Worksheet tetap disaring per pemilik); sebelum 4 Jan selain leader hanya Jan27.
+function y27Terbuka_(){return y27SekarangMs_()>=Y27_AGEN_BUKA_DARI_;}
+function y27Recs_(d){var a=d.records27||[];if(Auth.isSuperior()||y27Terbuka_())return a;var j=y27Jendela_();return a.filter(function(r){return y27Dalam_(r,j);});}
+// Pembersihan non-leader hanya sebelum dibuka (Jan27 saja).
+function y27Bersihkan_(){
+  if(Auth.isSuperior()||y27Terbuka_())return 0;
+  var d=Store.get(),j=y27Jendela_(),a=d.records27||[],sisa=a.filter(function(r){return y27Dalam_(r,j);}),m=d.y27Bulan||{};
+  if(sisa.length===a.length&&!Object.keys(m).some(function(k){return j.indexOf(k)<0;}))return 0;
+  var tanda={};j.forEach(function(k){if(m[k])tanda[k]=m[k];});
+  d.records27=sisa;d.y27Bulan=tanda;Store.set(d);
+  return a.length-sisa.length;
+}
+function y27AgenJendela_(){var j=y27Jendela_();return!Auth.isSuperior()&&j.length>0&&j.join()!=='Jan27';}
+function y27NamaSync_(){return y27AgenJendela_()?'Sync 2027':'Sync Jan27';}
+function y27Sesi_(){return String(Auth.getActive())+'|'+(Auth.isSuperior()?'L':'A');}
+function y27TandaiBulan_(d,mon){(d.y27Bulan||(d.y27Bulan={}))[mon]=Date.now();}
+function y27BulanDimuat_(d){var m=d.y27Bulan||{};return Y27_BULAN_.filter(function(b){return!!m[b];});}
+function y27Antre_(d){var t=d.y27Bulan||{},hari=new Date().toDateString();return Y27_BULAN_.filter(function(m){return!t[m]||new Date(t[m]).toDateString()!==hari;});}
+function y27LabelMuat_(d){
+  if(_y27Muat)return'⏳ '+_y27Muat.mon+' ('+_y27Muat.i+'/'+_y27Muat.n+')';
+  var n=y27BulanDimuat_(d).length;
+  var k=y27Antre_(d).length;
+  return!n?'📥 Muat semua 2027':(k&&k<Y27_BULAN_.length?'📥 Muat bulan yang belum ('+k+')':'🔄 Segarkan semua 2027');
+}
+// Muat bergiliran: satu bulan gagal tidak membuang yang sudah berhasil; klik lagi hanya mengambil yang belum.
+function syncY27Semua(){
+  if(!Auth.isSuperior()&&!y27AgenJendela_())return;
+  if(!_idbUsable){toast('⚠ Browser ini tidak menyediakan penyimpanan besar (IndexedDB) — data Feb–Des 2027 tidak dimuat.',8000);return;}
+  if(_y27Syncing){toast('⏳ Sync 2027 sedang berjalan — tunggu sampai selesai.',3000);return;}
+  var antre=y27Antre_(Store.get());
+  y27MuatDaftar_(antre.length?antre:Y27_BULAN_.slice());
+}
+function y27MuatDaftar_(antre){
+  _y27Syncing=true;
+  var gen=++_y27Gen,_tm=null,sesi=y27Sesi_(),leader=Auth.isSuperior(),gagal=[];
+  function berganti(){return y27Sesi_()!==sesi;}
+  function jaga(){clearTimeout(_tm);_tm=setTimeout(function(){if(gen===_y27Gen){_y27Syncing=false;_y27Muat=null;}},600000);}
+  function lepas(){if(gen!==_y27Gen)return;clearTimeout(_tm);_y27Syncing=false;_y27Muat=null;}
+  function gambar(){try{renderTab(currentTab);}catch(eR){console.log('[muat 2027] renderTab gagal: '+eR.message);}} // galat tampilan tidak boleh menghentikan muat
+  function batal(){lepas();y27Bersihkan_();gambar();} // sesi berganti di tengah muat
+  var d0=Store.get();d0.y27RespMergedAt=null;Store.set(d0);
+  function gabung(){
+    jaga();_y27Muat={i:antre.length,n:antre.length,mon:'respons'};gambar();
+    syncResponsesOnly({silent:true,strict:true,onDone:function(ok2){
+      if(gen!==_y27Gen)return;
+      try{
+        if(berganti())return;
+        if(ok2){var d=Store.get();d.y27RespMergedAt=Date.now();Store.set(d);syncUpsellOnly({silent:true});}
+        if(!ok2)toast('⚠ Sinkron respons 2027 gagal — penyimpanan respons 2027 tetap diblok. Klik '+y27NamaSync_()+' untuk menggabungkan lagi.',9000);
+        else if(gagal.length)toast('⚠ 2027 belum lengkap, gagal: '+gagal.join(', ')+'. Bulan lain tetap termuat; klik '+(leader||antre.length>3?'"Muat bulan yang belum".':'Sync 2027 lagi.'),10000);
+        else toast(leader?'✅ 2027 selesai dimuat ('+y27BulanDimuat_(Store.get()).length+' bulan).':'✅ 2027 selesai dimuat: '+antre.join(', ')+'.',6000);
+      }finally{lepas();y27Bersihkan_();gambar();}
+    }});
+  }
+  function bulan(i){
+    if(gen!==_y27Gen)return;
+    if(berganti()){batal();return;}
+    if(i>=antre.length){gabung();return;}
+    var mon=antre[i];jaga();_y27Muat={i:i+1,n:antre.length,mon:mon};gambar();
+    var o={noLastSync:true,silent:true,assignMon:mon,strict:true,
+      doneMsg:'2027: '+mon+' ('+(i+1)+'/'+antre.length+') data selesai, mengambil penugasan…',
+      failMsg:'⚠ '+mon+' gagal dimuat — lanjut ke bulan berikutnya.',
+      assignDone:function(ok){
+        if(gen!==_y27Gen)return;
+        if(berganti()){batal();return;}
+        try{
+          if(ok&&!o.failedMonths){var d=Store.get();y27TandaiBulan_(d,mon);if(mon==='Jan27')d.y27SyncedAt=Date.now();Store.set(d);}
+          else gagal.push(mon);
+        }catch(eM){gagal.push(mon);console.log('[muat 2027] penanda '+mon+' gagal: '+eM.message);}
+        bulan(i+1);
+      }};
+    syncMonthList([mon],o);
+  }
+  bulan(0);
+}
 function findRec_(d,id){return d.records.find(function(x){return x.id===id;})||(d.records27||[]).find(function(x){return x.id===id;});}
-function wsSrcRecs_(d){return(wsYear==='27'&&y27Visible_())?(d.records27||[]):d.records;}
+// G (24 Des): Worksheet dan Response Update menampilkan 2026 + 2027 sekaligus ('all'); tahun hanya saringan. Overview/Target/Rapor/Invoice/Blast tetap membaca d.records.
+function y27Pandang_(d,thn){
+  if(thn==='26'||!y27Visible_())return d.records;
+  var a=y27Recs_(d);
+  if(thn==='27')return a;
+  return a.length?d.records.concat(a):d.records;
+}
+function y27PilihTahun_(v){return v==='26'||v==='27'?v:'all';}
+function wsSrcRecs_(d){return y27Pandang_(d,wsYear);}
 function y27Hm_(ts){if(!ts)return'—';var x=new Date(ts);return String(x.getHours()).padStart(2,'0')+':'+String(x.getMinutes()).padStart(2,'0');}
 // Klaim upsell kasus 2027 (24 Des). Sebelum 1 Jan 00:00 WIB ditutup: bulan klaim = bulan simpan, sehingga klaim akan tercatat Desember 2026.
 function y27KlaimDibuka_(){return wibNow_().year>=2027;}
@@ -3287,6 +3395,19 @@ function y27KasusKlaim_(p){
   var k=String(p.key||''),i=k.lastIndexOf('_');if(i<0)return null;
   var d=Store.get(),rec=findRec_(d,k.substring(0,i));
   return rec&&isY27Rec_(rec)?{d:d,rec:rec,platform:k.substring(i+1)}:null;
+}
+// Jalur kirim: 2027 dikenali dari record. Bila record sudah tidak ada (browser dipakai agen, Reset Records, bulan keluar jendela): dari ID kasus
+// (serial Expired Historical 2027 = 46388..46752, atau ID berakhiran <Bln>27) atau dari Expired Date 2027 di payload. Expired Date = tanggal TERBARU, jadi bisa 2028.
+function y27IdKasus_(id){
+  var m=/(\d{5})$/.exec(id);
+  return/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)27$/.test(id)||(!!m&&+m[1]>=46388&&+m[1]<=46752);
+}
+function y27KlaimKirim_(p){
+  if(y27KasusKlaim_(p))return true;
+  if(!p||p.action!=='writeUpsell')return false;
+  var k=String(p.key||''),i=k.lastIndexOf('_');if(i<=0)return false;
+  var id=k.substring(0,i);
+  return(y27IdKasus_(id)||/^2027-/.test(String(p['Expired Date']||'')))&&!findRec_(Store.get(),id);
 }
 function y27KlaimTertunda_(k){return!!_y27Terbang[k]||wbQueueGet().some(function(x){return x.action==='writeUpsell'&&String(x.key)===k;});}
 function y27KlaimSampai_(p){
@@ -3306,14 +3427,14 @@ function klaimTerbaru_(p){
 // penolakan pertama masih akan dicoba lagi sesudah pendaftaran, jadi itemnya baru dibuang bila hasil AKHIR tetap ditolak (wbKirim_).
 function klaimPos_(p,pos){
   var kirim=klaimTerbaru_(p);
-  return pos(kirim).then(function(res){wbBuangTersusul_(kirim);return res;},function(err){if(err){err.klaim=kirim;if(err.serverRejected&&!y27KasusKlaim_(kirim))wbBuangTersusul_(kirim);}throw err;});
+  return pos(kirim).then(function(res){wbBuangTersusul_(kirim);return res;},function(err){if(err){err.klaim=kirim;if(err.serverRejected&&!y27KlaimKirim_(kirim))wbBuangTersusul_(kirim);}throw err;});
 }
 // Server menolak klaim (key_not_found) bila kasus belum punya baris respons: baris didaftarkan dengan kolom minimum (tanpa Summary, Keterangan,
 // Note, Agen, sehingga tidak menimpa isian siapa pun), lalu klaim diulang SATU kali. Selain kasus 2027: satu kiriman seperti biasa.
 function wbKirim_(p){
   if(!p||p.action!=='writeUpsell')return _gasPost(p);
   klaimTerbaru_(p); // dicatat SEKARANG supaya ulangan yang sedang berjalan ikut memakai nilai ini
-  if(!y27KasusKlaim_(p))return klaimPos_(p,_gasPost);
+  if(!y27KlaimKirim_(p))return klaimPos_(p,_gasPost);
   var k=String(p.key);_y27Terbang[k]=(_y27Terbang[k]||0)+1;
   return klaimPos_(p,y27Pos_).catch(function(err){
     if(!(err&&err.serverRejected&&err.code==='key_not_found'))throw err;
@@ -3326,28 +3447,49 @@ function isY27Rec_(r){return /27$/.test(String((r&&r.bulan)||''));}
 function y27WriteBlocked_(d,r){
   if(!isY27Rec_(r))return false;
   if(d.y27RespMergedAt&&!_y27Syncing)return false; // diblok selama sync berjalan WALAUPUN penanda lama masih terisi (cacat 1)
-  toast('⏳ Respons Jan27 dari server belum digabung di browser ini — klik 📥 Sync Jan27 dan tunggu selesai sebelum menyimpan, supaya respons agen lain tidak tertimpa.',8000);
+  toast('⏳ Respons 2027 dari server belum digabung di browser ini — klik 📥 '+y27NamaSync_()+' dan tunggu selesai sebelum menyimpan, supaya respons agen lain tidak tertimpa.',8000);
   return true;
 }
 // 27 Okt (paket Jan27, temuan 5): ganti tahun = seleksi dan filter Worksheet dikosongkan (aksi massal tidak boleh bekerja pada kasus tahun lain yang tersembunyi).
 function wsResetOnYearSwitch_(){wsSelectedIds.clear();if(typeof updateWsBulkBar==='function')updateWsBulkBar();wsSearch='';wsAgentFilter=[];wsPayment=[];wsMonthFilter=[];wsTerminFilter=[];wsHwczFilter=[];wsRespFilter=[];wsExpStart='';wsExpEnd='';wsPage=0;}
 function y27ToolbarHtml_(sel,id){
   if(!y27Visible_())return'';
-  var d0=Store.get(),n=(d0.records27||[]).length;
-  var h='<select id="'+id+'" title="Tahun kohort (2027 = kasus Jan27)" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
-    +'<option value="26"'+(sel==='26'?' selected':'')+'>2026</option><option value="27"'+(sel==='27'?' selected':'')+'>2027 (Jan27)</option></select>';
-  if(sel==='27'){
+  var d0=Store.get(),n=y27Recs_(d0).length,jendela=y27AgenJendela_()?y27Jendela_():null;
+  var h='<select id="'+id+'" title="Tahun kasus" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
+    +'<option value="all"'+(sel==='all'?' selected':'')+'>Semua tahun</option>'
+    +'<option value="26"'+(sel==='26'?' selected':'')+'>2026</option><option value="27"'+(sel==='27'?' selected':'')+'>'+(Auth.isSuperior()||jendela?'2027':'2027 (Jan27)')+'</option></select>';
+  if(sel!=='26'&&jendela){
+    var tanda=d0.y27Bulan||{},belum=jendela.filter(function(m){return!tanda[m];});
+    var tua=jendela.filter(function(m){return!!tanda[m];}).map(function(m){return tanda[m];}).sort(function(a,b){return a-b;})[0];
+    var dimuat=y27BulanDimuat_(d0),lama=dimuat.some(function(m){return new Date(tanda[m]).toDateString()!==new Date().toDateString();});
+    var ket=(!n?'belum ada data 2027 — klik Muat semua 2027':n+' kasus 2027 · bulan dimuat '+dimuat.length+'/'+Y27_BULAN_.length)
+      +(belum.length?' · ⚠ belum dimuat: '+belum.join(', '):'')+(tua?' · '+jendela.join(', ')+' disinkron '+y27Hm_(tua):'')
+      +(lama?' · ⚠ ada bulan yang dimuat sebelum hari ini — klik tombol muat semua sekali':'')
+      +(n&&!d0.y27RespMergedAt?' · ⚠ respons BELUM digabung (simpan diblokir)':'');
+    h+='<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus + penugasan + respons '+jendela.join(', ')+'. Tekan saat mulai kerja dan sebelum sesi telepon: status bayar hanya segar saat disinkron."'+(_y27Muat?' disabled':'')+'>'
+      +(_y27Muat?'⏳ '+_y27Muat.mon+' ('+_y27Muat.i+'/'+_y27Muat.n+')':'📥 Sync 2027')+'</button>'
+      +'<button class="btn btn-sec" id="sync-y27-all-btn" style="padding:5px 12px;font-size:12px" title="Muat Jan27–Des27 bergiliran (data + penugasan + respons). Lama; cukup sekali sehari."'+(_y27Muat?' disabled':'')+'>'+y27LabelMuat_(d0)+'</button>'
+      +'<span style="font-size:11px;color:var(--tx3);align-self:center">'+ket+'</span>';
+  }else if(sel!=='26'){
     var info=!n?'belum ada data Jan27 — klik Sync Jan27'
-      :(n+' kasus Jan27 · data disinkron '+y27Hm_(d0.y27SyncedAt)+(d0.y27RespMergedAt?' · respons digabung '+y27Hm_(d0.y27RespMergedAt):' · ⚠ respons BELUM digabung (simpan diblokir)'));
+      :(n+' kasus '+(Auth.isSuperior()?'2027':'Jan27')+' · Jan27 disinkron '+y27Hm_(d0.y27SyncedAt)+(d0.y27RespMergedAt?' · respons digabung '+y27Hm_(d0.y27RespMergedAt):' · ⚠ respons BELUM digabung (simpan diblokir)'));
     h+='<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus + penugasan + respons Jan27 (tab [Raw] Jan27 dan Assign Jan27). Tekan saat mulai kerja dan sebelum sesi telepon: status bayar hanya segar saat disinkron.">📥 Sync Jan27</button>'
       +'<span style="font-size:11px;color:var(--tx3);align-self:center">'+info+'</span>';
+    if(Auth.isSuperior())h+='<button class="btn btn-sec" id="sync-y27-all-btn" style="padding:5px 12px;font-size:12px" title="Muat Jan27–Des27 bergiliran (data + penugasan + respons). Lama dan menambah data di browser ini."'+(_y27Muat?' disabled':'')+'>'+y27LabelMuat_(d0)+'</button>'
+      +'<span style="font-size:11px;color:var(--tx3);align-self:center">bulan dimuat '+y27BulanDimuat_(d0).length+'/'+Y27_BULAN_.length+'</span>';
   }
   return h;
 }
 var _y27Gen=0;
 function syncY27(){
   if(!y27Visible_())return;
-  if(_y27Syncing){toast('⏳ Sync Jan27 sedang berjalan — tunggu sampai selesai.',3000);return;} // 27 Okt (paket, temuan 4): klik saat berjalan tidak lagi diam
+  if(_y27Syncing){toast('⏳ '+y27NamaSync_()+' sedang berjalan — tunggu sampai selesai.',3000);return;} // 27 Okt (paket, temuan 4): klik saat berjalan tidak lagi diam
+  if(y27AgenJendela_()){
+    if(_idbUsable){y27MuatDaftar_(y27Jendela_());return;}
+    var satu=y27BulanKini_();
+    toast('⚠ Browser ini tidak menyediakan penyimpanan besar (IndexedDB) — hanya '+satu+' yang dimuat.',8000);
+    y27MuatDaftar_([satu]);return;
+  }
   _y27Syncing=true;
   // 27 Okt (paket, temuan 4): pelepas darurat terikat ke run-nya (token generasi) dan dibatalkan saat run selesai; timer run lama tidak bisa melepas flag run baru.
   var gen=++_y27Gen,_tm=setTimeout(function(){if(gen===_y27Gen)_y27Syncing=false;},600000);
@@ -3362,7 +3504,7 @@ function syncY27(){
       try{
       var d=Store.get();
       // 26 Okt (review Ubay, celah 2): penanda 'disinkron' hanya maju bila penugasan DAN data bulan sukses.
-      if(ok&&!_o.failedMonths){d.y27SyncedAt=Date.now();Store.set(d);}
+      if(ok&&!_o.failedMonths){d.y27SyncedAt=Date.now();y27TandaiBulan_(d,'Jan27');Store.set(d);}
       // Log blast otomatis hanya jalan bila log di server berubah: sesudah data Jan27 masuk, terapkan ulang supaya tidak tampak belum pernah diblast.
       if(!_o.failedMonths)syncBroadcastLogOnly({silent:true});
       }catch(eA){console.log('[sync Jan27] penanda gagal: '+eA.message);}
@@ -7913,6 +8055,10 @@ function wsHistMonth(r){
   var mi=parseInt(h.slice(5,7),10)-1;
   return MONTH_KEYS[mi]||null;
 }
+// G: Periode berkunci tahun. 'Jan' = 2026 (sama seperti sebelumnya), 'Jan27' = kasus 2027.
+function wsPeriodeKey_(r){var m=wsHistMonth(r);return m&&isY27Rec_(r)?m+'27':m;}
+function wsPeriodeUrut_(k){return(k.length>3?12:0)+MONTH_KEYS.indexOf(k.slice(0,3));}
+function wsPeriodeLabel_(k){return k.slice(0,3)+' '+(k.length>3?'27':'26');}
 function wsFilteredRecs(d,me,isSup){
   var pool=wsBasePool(d,me,isSup);
   if(wsPayment.length){
@@ -7928,7 +8074,7 @@ function wsFilteredRecs(d,me,isSup){
   // apa belum -- bukan buat filter.
   if(wsMonthFilter.length){
     pool=pool.filter(function(r){
-      var histM=wsHistMonth(r);
+      var histM=wsPeriodeKey_(r);
       return histM&&wsMonthFilter.indexOf(histM)>=0;
     });
   }
@@ -8063,8 +8209,8 @@ function renderWorksheet(){
   // dari Expired Date Historical (wsHistMonth), BUKAN cohortMonths -- lihat catatan wsFilteredRecs.
   var _wsBasePool=wsBasePool(d,me,isSup);
   var _wsBulanSet=new Set();
-  _wsBasePool.forEach(function(r){var m=wsHistMonth(r);if(m)_wsBulanSet.add(m);});
-  var wsBulanOptsArr=[..._wsBulanSet].sort(function(a,b){return MONTH_KEYS.indexOf(a)-MONTH_KEYS.indexOf(b);}).map(function(b){return{value:b,label:b+' '+((wsYear==='27'&&y27Visible_())?'27':'26')};});
+  _wsBasePool.forEach(function(r){var m=wsPeriodeKey_(r);if(m)_wsBulanSet.add(m);});
+  var wsBulanOptsArr=[..._wsBulanSet].sort(function(a,b){return wsPeriodeUrut_(a)-wsPeriodeUrut_(b);}).map(function(b){return{value:b,label:wsPeriodeLabel_(b)};});
   var monthFilterHtml=renderMultiSelect('wsMonthFilter','Periode',wsBulanOptsArr,wsMonthFilter);
   var terminFilterHtml=renderMultiSelect('wsTerminFilter','Termin',[{value:'Bulanan',label:'Bulanan'},{value:'Tahunan',label:'Tahunan'}],wsTerminFilter);
   var hwczFilterHtml=renderMultiSelect('wsHwczFilter','Potensi (HWCZ)',blastHwczOpts(),wsHwczFilter);
@@ -8468,15 +8614,15 @@ function rnExpLabel_(k){return k?IDN_MONTHS_CLIENT[+k.slice(5)-1]+' '+k.slice(0,
 // Klaim kasus 2027 hanya ada bila data Jan27 sudah disinkron di browser ini.
 function rnY27Bar_(){
   if(!y27Visible_())return'';
-  var d0=Store.get(),n=(d0.records27||[]).length;
-  var info=!n?'Klaim kasus 2027 belum tampil: data Jan27 belum dimuat di browser ini.':('Klaim kasus 2027 ikut di daftar ini · data Jan27 disinkron '+y27Hm_(d0.y27SyncedAt)+'.');
-  return'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px">📥 Sync Jan27</button><span style="font-size:11px;color:var(--tx3)">'+info+'</span></div>';
+  var d0=Store.get(),n=y27Recs_(d0).length;
+  var info=!n?'Klaim kasus 2027 belum tampil: data '+(y27AgenJendela_()?y27Jendela_().join(', '):'Jan27')+' belum dimuat di browser ini.':(y27AgenJendela_()?'Klaim kasus 2027 ikut di daftar ini (bulan dimuat '+y27BulanDimuat_(d0).length+'/'+Y27_BULAN_.length+').':'Klaim kasus 2027 ikut di daftar ini · data Jan27 disinkron '+y27Hm_(d0.y27SyncedAt)+'.');
+  return'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px">📥 '+y27NamaSync_()+'</button><span style="font-size:11px;color:var(--tx3)">'+info+'</span></div>';
 }
 // withY27: hanya tab Rating & NPS. Tanpa argumen (Overview/Rapor) = d.records saja.
 function ratingNpsAllRows(withY27){
   var d=Store.get();
   var out=[];
-  var recs=(withY27&&y27Visible_())?d.records.concat(d.records27||[]):d.records;
+  var recs=(withY27&&y27Visible_())?d.records.concat(y27Recs_(d)):d.records;
   recs.forEach(function(r){
     if(r.upsell){
       UPSELL_PLATFORMS.forEach(function(p){
@@ -9026,7 +9172,7 @@ function renderResponseResults(){
   var d=Store.get();
   var me=Auth.getActive();
   var isSup=Auth.isSuperior();
-  var pool=(respYear==='27'&&y27Visible_())?(d.records27||[]):d.records; // 26 Okt: pemilih tahun (2027 = kasus Jan27)
+  var pool=y27Pandang_(d,respYear); // G: 2026 + 2027 sekaligus, atau satu tahun sesuai pilihan
   var s=respSearch.toLowerCase();
   var filtered=pool.filter(function(r){
     // 11 Agu (operator): search kelewat email -- sama fix kayak masterRows/wsFilteredRecs.
@@ -9084,7 +9230,7 @@ function renderResponseResults(){
       +'<td>'+waIcon(resp.waStatus)+'</td>'
       +'<td><div class="row-tools">'
       +'<button class="action-btn ab-view" data-act="view" data-id="'+r.id+'">Lihat</button>'
-      +'<button class="action-btn ab-wa" data-act="wa" data-id="'+r.id+'">WA</button>'
+      +(bolehWa_(r)?'<button class="action-btn ab-wa" data-act="wa" data-id="'+r.id+'">WA</button>':'')
       +'<button class="action-btn ab-edit" data-act="resp" data-id="'+r.id+'">Respon</button>'
       +(isGC?'':'<button class="action-btn ab-wl" data-act="gc" data-id="'+r.id+'">GC</button>')
       +'</div></td></tr>';
@@ -11622,14 +11768,16 @@ function y27NpsTanya_(d,r,bukti,lama){
   if(!baru||baru===String(lama||'').trim()||isY27Rec_(r)||!y27Visible_())return true;
   // Periode baris yang sedang diisi, mis. "Desember 2026".
   var mi=MONTH_KEYS.indexOf(r.bulan),per=mi>=0?IDN_MONTHS_CLIENT[mi]+' 2026':'lama';
-  var r27=d.records27||[],kepala='Bukti NPS ini akan disimpan untuk periode '+per+' (expired '+y27TglNps_(r)+').';
-  // Data Jan27 belum dimuat di browser ini: tidak bisa tahu apakah outlet ini punya kasus Jan27, jadi tetap ditanya.
-  if(!r27.length)return confirm('⚠ '+kepala+'\nData Jan27 belum dimuat, jadi belum bisa dicek.\n\nOK = simpan. Batal = tidak disimpan (cek: Worksheet > 2027 > Sync Jan27).');
-  var oid=engNpsOutletKey_(r.outletId);
-  if(!oid)return true;
-  var c=r27.filter(function(x){return engNpsOutletKey_(x.outletId)===oid;})[0];
-  if(!c)return true;
-  return confirm('⚠ '+kepala+'\nOutlet ini juga punya kasus Jan27 (expired '+y27TglNps_(c)+', agen '+(c.assignedAgent||'belum ada')+').\n\nOK = simpan di '+per+'. Batal = tidak disimpan; isi di kasus Jan27 (Worksheet > 2027).');
+  var r27=y27Recs_(d),kepala='Bukti NPS ini akan disimpan untuk periode '+per+' (expired '+y27TglNps_(r)+').';
+  var oid=engNpsOutletKey_(r.outletId),cocok=oid?r27.filter(function(x){return engNpsOutletKey_(x.outletId)===oid;}):[];
+  var c=cocok.filter(y27Jan_)[0]||cocok.slice().sort(function(a,b){return String(a.expiryDate||'').localeCompare(String(b.expiryDate||''));})[0];
+  if(!c){
+    var perlu=y27AgenJendela_()?y27Jendela_().filter(function(m){return!(d.y27Bulan||{})[m];}):(r27.some(y27Jan_)?[]:['Jan27']);
+    if(!perlu.length)return true;
+    // Ada bulan yang belum dimuat di browser ini: tidak bisa tahu apakah outlet ini punya kasus di situ, jadi tetap ditanya.
+    return confirm('⚠ '+kepala+'\nData '+perlu.join(', ')+' belum dimuat, jadi belum bisa dicek.\n\nOK = simpan. Batal = tidak disimpan (cek: Worksheet > 2027 > '+y27NamaSync_()+').');
+  }
+  return confirm('⚠ '+kepala+'\nOutlet ini juga punya kasus '+c.bulan+' (expired '+y27TglNps_(c)+', agen '+(c.assignedAgent||'belum ada')+').\n\nOK = simpan di '+per+'. Batal = tidak disimpan; isi di kasus '+c.bulan+' (Worksheet > 2027).');
 }
 function saveResp(){
   if(!respTargetId)return;
@@ -11839,10 +11987,17 @@ function saveResp(){
   renderTab(currentTab);
 }
 
+// Tombol WA hanya untuk leader, pemilik kasus, atau bila nomor yang akan dibuka ada di Watchlist GC (nomor itu memang tampil untuk semua).
+function bolehWa_(r){
+  if(Auth.isSuperior()||r.assignedAgent===Auth.getActive())return true;
+  var n=(r.response&&r.response.updatedPhone)||r.phone;
+  return!!(n&&gcFlagMap[normPhone(n)]);
+}
 function openWA(id){
   var d=Store.get();
   var r=findRec_(d,id);
   if(!r)return;
+  if(!bolehWa_(r)){toast('Nomor kasus milik agen lain tidak ditampilkan.');return;}
   waTargetId=id;
   var resp=r.response||{};
   var phone=resp.updatedPhone||r.phone;
@@ -12970,14 +13125,15 @@ function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): stri
       if(r.outletId)outletIdx[String(r.outletId)]=r;
     });
     // 26 Okt (Jan27): baris penugasan tab 'Assign ...27' dicocokkan HANYA ke d.records27 (dan baris 2026 hanya ke d.records), supaya fallback per-outlet tidak lintas tahun.
-    (d.records27||[]).forEach(function(r){idx27[r.id]=r;if(r.outletId)outletIdx27[String(r.outletId)]=r;});
+    (d.records27||[]).forEach(function(r){idx27[r.id]=r;if(r.outletId)outletIdx27[String(r.bulan||'')+'|'+r.outletId]=r;});
     var n2=0,nf=0;
     rows.forEach(function(row){
       var jc=String(row['Join code']||'').trim();if(!jc)return;
       // Match by: 1) compound key, 2) plain outletId, 3) extract outletId from Join code (jc = outletId + 5-digit serial)
       var outletPart=jc.length>5?jc.slice(0,-5):'';
       var t27=/27$/.test(String(row['__tab']||''));var _i=t27?idx27:idx,_o=t27?outletIdx27:outletIdx;
-      var rec=_i[jc]||_o[jc]||(outletPart?_o[outletPart]:null);
+      var bl=t27?String(row['__tab']).replace(/^Assign\s+/,'').trim()+'|':''; // Tahap 1: banyak bulan 2027 dimuat, jangan menyeberang bulan
+      var rec=_i[jc]||_o[bl+jc]||(outletPart?_o[bl+outletPart]:null);
       if(!rec){nf++;return;}
       // Kolom sheet sempat di-rename "Assign Manual"->"Assigned to" mulai tab bulan berjalan (Jul26+)
       // -- tab bulan lama masih pakai nama lama. Terima dua-duanya biar nggak putus lagi kalau diganti lagi.
@@ -13835,6 +13991,7 @@ function pollResponsesDelta(){
           toast('🔄 '+n+' respons diperbarui agen lain',3500);
         }
       }
+      y27CatatSelisih_(json.serverNow);
       setRespPollSince(json.serverNow||Date.now());
     })
     .catch(function(){/* poll gagal -- diam2, bukan jalur kritis, coba lagi poll berikutnya */});
@@ -14106,6 +14263,7 @@ tabContent.addEventListener('click',function(e){
   else if(tgt.id==='sync-gas-btn')syncFromGAS();
   else if(tgt.id==='sync-assign-btn')syncAssignOnly();
   else if(tgt.id==='sync-data-self-btn')syncDataSelfMultiMonth();
+  else if(tgt.id==='sync-y27-all-btn')syncY27Semua();
   else if(tgt.id==='sync-y27-btn')syncY27(); // 26 Okt: Sync Jan27 (data + penugasan) // 18 Agu: gantiin tombol 'sync-assign-self-btn' lama (dihapus, redundan)
   else if(tgt.classList&&tgt.classList.contains('ws-th-sort'))wsSortHeaderClick(tgt.dataset.sort); // 7 Okt: ganti dari tombol khusus Exp(Historical) ke klik-header generik
   else if(tgt.id==='sync-resp-btn')syncResponsesOnly();
@@ -14119,9 +14277,9 @@ tabContent.addEventListener('click',function(e){
   else if(tgt.id==='dv-compare-sync-btn')syncDailyViewCompareFromServer(tgt.dataset.month).then(function(){renderTab('overview');}).catch(function(){});
   else if(tgt.id==='sync-3m-btn')syncThreeMonths();
   else if(tgt.id==='reset-records-btn'){
-    if(!confirm('Hapus SEMUA records? Tindakan ini tidak bisa dibatalkan.\n(Response & blast history tidak akan terhapus)\nTermasuk data kasus 2027 (Jan27) di browser ini; sesudahnya klik Sync Jan27 lagi.'))return;
+    if(!confirm('Hapus SEMUA records? Tindakan ini tidak bisa dibatalkan.\n(Response & blast history tidak akan terhapus)\nTermasuk data kasus 2027 di browser ini; sesudahnya klik '+y27NamaSync_()+' lagi.'))return;
     var d=Store.get();
-    d.records=[];d.records27=[];d.y27SyncedAt=null;d.y27RespMergedAt=null;
+    d.records=[];d.records27=[];d.y27SyncedAt=null;d.y27RespMergedAt=null;d.y27Bulan={};
     Store.set(d);
     resetRespMergeState_();
     renderMaster();
@@ -14354,8 +14512,8 @@ tabContent.addEventListener('change',function(e){
   if(tgt.classList&&tgt.classList.contains('rn-chk')){rnToggleChk_(tgt);return;}
   if(tgt.id==='rn-chk-all'){rnToggleAll_(tgt.checked);return;}
   if(tgt.id==='master-year-sel'){mYear=tgt.value==='27'?'27':'26';mResetOnYearSwitch_();renderTab('master');return;}
-  if(tgt.id==='ws-year-sel'){wsYear=tgt.value==='27'?'27':'26';wsResetOnYearSwitch_();renderTab('worksheet');return;} // 26 Okt: pemilih tahun Worksheet
-  if(tgt.id==='resp-year-sel'){respYear=tgt.value==='27'?'27':'26';respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respPage=0;renderTab('response');return;}
+  if(tgt.id==='ws-year-sel'){wsYear=y27PilihTahun_(tgt.value);wsResetOnYearSwitch_();renderTab('worksheet');return;} // 26 Okt: pemilih tahun Worksheet
+  if(tgt.id==='resp-year-sel'){respYear=y27PilihTahun_(tgt.value);respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respPage=0;renderTab('response');return;}
   if(tgt.id==='ws-exp-start'){wsExpStart=tgt.value;refreshWsBody();return;}
   if(tgt.id==='ws-exp-end'){wsExpEnd=tgt.value;refreshWsBody();return;}
   if(tgt.id==='mj-gran-sel'){myJourneyGranularity=tgt.value;renderTab('myjourney');return;}
@@ -14611,6 +14769,7 @@ function startApp(){
   document.documentElement.setAttribute('data-theme',savedTheme);
   document.getElementById('theme-btn').textContent=savedTheme==='dark'?'☀️':'🌙';
   rebuildGcFlagMap(); // CLM-09: isi awal dari cache localStorage (kalau ada) sebelum render pertama
+  y27Bersihkan_(); // selain leader: hanya Jan27 sebelum 4 Jan; sesudahnya semua 2027 disimpan (varian A)
   renderTab('overview');
   // GATE 3 mitigasi #1 (13 Jul, Ubay): jitter random 0-8dtk ke SEMUA fetch on-load yg nembak GAS. Tanpa
   // ini, 11 user buka dashboard barengan pas shift-start = burst ~22 eksekusi simultan (mepet limit 30
