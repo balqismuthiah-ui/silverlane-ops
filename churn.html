@@ -11861,7 +11861,7 @@ function cek27Cocok_(x,q,nota){
   return x._nomor.some(function(n){return String(n).indexOf(d)>=0;});
 }
 function renderCekNomor(){
-  var lamaCari=document.activeElement&&document.activeElement.id==='cek27-cari'?document.activeElement:null;
+  var lamaCari=document.activeElement&&document.activeElement.id==='cek27-kata'?document.activeElement:null;
   var kursor=lamaCari?[lamaCari.selectionStart,lamaCari.selectionEnd]:null;
   var el=document.getElementById('tab-content');
   var d=Store.get();
@@ -11911,7 +11911,7 @@ function renderCekNomor(){
     +CEK27_SARING_.map(function(s){return'<button type="button" class="card" data-saring="'+s[0]+'" style="padding:8px 10px;text-align:left;cursor:pointer;font-size:11px;line-height:1.3;color:var(--tx)'+(s===saring?';border:2px solid var(--pri)':'')+'"><div style="font-size:18px;font-weight:700">'+pilihan.filter(s[2]).length+'</div>'+s[1]+'</button>';}).join('')+'</div>'
     +'<div class="card" style="padding:12px;margin-bottom:10px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><strong style="flex:1" id="cek27-judul"></strong>'
     +'<select id="cek27-potensi">'+CEK27_POTENSI_.map(function(o){return'<option value="'+o[0]+'"'+(o[0]===cek27Potensi_?' selected':'')+'>'+engEsc(o[1])+'</option>';}).join('')+'</select>'
-    +'<input type="search" id="cek27-cari" placeholder="Cari nomor HP / ID outlet / nama outlet" autocomplete="off" value="'+engEsc(cek27Cari_)+'" style="width:280px;max-width:100%">'
+    +'<input type="search" id="cek27-kata" placeholder="Cari nomor HP / ID outlet / nama outlet" autocomplete="off" value="'+engEsc(cek27Cari_)+'" style="width:280px;max-width:100%">'
     +(sup?'<select id="cek27-agen"><option value="">Semua agen</option>'+agen.map(function(a){return'<option value="'+engEsc(a)+'"'+(a===cek27AgenPilih_?' selected':'')+'>'+engEsc(a)+'</option>';}).join('')+'</select>':'')+'</div>'
     +'<div id="cek27-gulir" style="max-height:calc(100vh - 230px);min-height:220px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="text-align:left"><th>Outlet</th><th>Potensi</th><th>Agen</th><th>Bayar</th><th>Status cek</th><th>Yang harus dikerjakan</th><th></th></tr></thead><tbody id="cek27-isi"></tbody></table><div id="cek27-lebih"></div></div></div>';
   var sales=cek27Sales_(seAgen),belum=sales.filter(function(s){return!s.gc;}),sudah=sales.filter(function(s){return!!s.gc;});
@@ -11952,7 +11952,7 @@ function renderCekNomor(){
   var gulir=document.getElementById('cek27-gulir');
   if(cek27Gulir_.k===kunciGulir())gulir.scrollTop=cek27Gulir_.top;
   gulir.onscroll=function(){cek27Gulir_={k:kunciGulir(),top:gulir.scrollTop};};
-  var cr=document.getElementById('cek27-cari');
+  var cr=document.getElementById('cek27-kata');
   cr.oninput=function(){cek27Cari_=cr.value;cek27Tampil_=100;gulir.scrollTop=0;gambarDaftar();};
   if(kursor){cr.focus();try{cr.setSelectionRange(kursor[0],kursor[1]);}catch(eK){}}
   el.querySelectorAll('[data-saring]').forEach(function(b){b.onclick=function(){cek27Saring_=b.getAttribute('data-saring');cek27Cari_='';cek27Tampil_=100;renderCekNomor();};});
