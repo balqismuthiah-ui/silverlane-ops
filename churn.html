@@ -3167,6 +3167,8 @@ function syncY27(){
       var d=Store.get();
       // 26 Okt (review Ubay, celah 2): penanda 'disinkron' hanya maju bila penugasan DAN data bulan sukses.
       if(ok&&!_o.failedMonths){d.y27SyncedAt=Date.now();Store.set(d);}
+      // Log blast otomatis hanya jalan bila log di server berubah: sesudah data Jan27 masuk, terapkan ulang supaya tidak tampak belum pernah diblast.
+      if(!_o.failedMonths)syncBroadcastLogOnly({silent:true});
       }catch(eA){console.log('[sync Jan27] penanda gagal: '+eA.message);}
       // Gerbang 6 (Ubay): respons server WAJIB digabung penuh sesudah data Jan27 ditarik; penyimpanan respons Jan27 diblok sampai ini sukses.
       syncResponsesOnly({silent:true,strict:true,onDone:function(ok2){
@@ -3333,11 +3335,44 @@ function syncAllowlistToServer(){
 // ── CLM-05 addendum: GATE BULAN Nov/Des (Sekar toggle manual per bulan) ─────
 // HANYA berlaku ke daftar target Blast WABA (renderBlast) -- Responses Update & My Worksheet
 // TIDAK ikut ke-gate, jangan reuse ke tab lain (over-gate = bug scope, AC-I3).
+// Saklar bulan 2027 (Jan27..Dec27). Server menyaring kunci saklar bulan ke Jan..Des 2026, jadi statusnya disimpan di saklar Potensi (kuncinya bebas) berawalan 'bulan:'.
+var BLAST27_BULAN=['Jan27']; // bulan 2027 yang masuk program Blast untuk agen; menambah bulan = perubahan sengaja di sini
+function blast27Dibuka_(m){
+  if(BLAST27_BULAN.indexOf(m)<0)return false;
+  return BlastHwczGate.getAll()['bulan:'+m]===true; // belum diatur = TERTUTUP
+}
+var _saklarAntre=Promise.resolve();
+// Semua tulisan ke saklar Potensi lewat sini: baca server, ubah, kirim; berurutan supaya kunci bulan 2027 dan centang Potensi tidak saling menimpa.
+function saklarPotensiTulis_(ubah,pesanOk,pesanGagal){
+  _saklarAntre=_saklarAntre.then(function(){
+    return _gasGet('blastHwczGate',20000).then(function(j){
+      if(!j||j.ok!==true||!j.gate||typeof j.gate!=='object'||Array.isArray(j.gate))throw new Error('baca gagal');
+      var g=ubah(j.gate);
+      return _gasPost({action:'setBlastHwczGate',gate:g}).then(function(w){
+        if(!w||w.ok!==true||!w.gate)throw new Error('tulis gagal');
+        // server membalas isi yang benar-benar disimpan: kunci bulan 2027 harus ada di situ
+        Object.keys(g).forEach(function(k){if(k.indexOf('bulan:')===0&&w.gate[k]!==g[k])throw new Error('server tidak menyimpan '+k);});
+        var l=BlastHwczGate.getAll();
+        Object.keys(l).forEach(function(k){if(k.indexOf('bulan:')===0)delete l[k];});
+        Object.keys(g).forEach(function(k){if(k.indexOf('bulan:')===0)l[k]=g[k];});
+        localStorage.setItem(BlastHwczGate.KEY,JSON.stringify(l));
+        if(pesanOk)toast(pesanOk,4000);
+      });
+    }).catch(function(){toast(pesanGagal,8000);}).then(function(){if(currentTab==='blast')renderTab('blast');});
+  });
+  return _saklarAntre;
+}
+function blast27Atur_(bulan,val){
+  return saklarPotensiTulis_(function(server){bulan.forEach(function(m){server['bulan:'+m]=!!val;});return server;},
+    'Kasus Jan27 '+(val?'dibuka':'ditutup')+' untuk Blast agen',
+    '⚠ Saklar Jan27 GAGAL disimpan ke server — yang dilihat agen tidak berubah. Coba lagi.');
+}
 var BlastMonthGate={
   KEY:'klopos_blast_month_gate_v1',
   DEFAULT_CLOSED:['Nov','Dec'], // bulan blm pernah established/di-blast real -> default HANYA Sekar
   getAll:function(){try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{};}catch(e){return{};}},
   isReleased:function(month){
+    if(/27$/.test(month))return blast27Dibuka_(month);
     var d=this.getAll();
     if(Object.prototype.hasOwnProperty.call(d,month))return!!d[month];
     return this.DEFAULT_CLOSED.indexOf(month)<0;
@@ -3424,13 +3459,21 @@ var BlastHwczGate={
     return this.DEFAULT_OPEN.indexOf(hwcz)>=0;
   },
   setReleased:function(hwcz,val){var d=this.getAll();d[hwcz]=!!val;localStorage.setItem(this.KEY,JSON.stringify(d));},
-  push:function(){_gasPost({action:'setBlastHwczGate',gate:this.getAll()}).catch(function(){});},
+  push:function(){
+    var self=this;
+    saklarPotensiTulis_(function(server){
+      var g=self.getAll();
+      Object.keys(g).forEach(function(k){if(k.indexOf('bulan:')===0)delete g[k];});
+      Object.keys(server).forEach(function(k){if(k.indexOf('bulan:')===0)g[k]=server[k];});
+      return g;
+    },'','⚠ Saklar Potensi GAGAL disimpan ke server — yang dilihat agen tidak berubah. Coba lagi.');
+  },
   syncFromServer:function(){
     if(!Auth.getToken())return;
     var self=this;
     _gasGet('blastHwczGate').then(function(j){
-      if(!j||j.ok===false)return;
-      localStorage.setItem(self.KEY,JSON.stringify(j.gate||{}));
+      if(!j||j.ok!==true||!j.gate)return; // balasan galat tidak mengembalikan saklar Potensi ke bawaan
+      localStorage.setItem(self.KEY,JSON.stringify(j.gate));
       if(currentTab==='blast')renderTab('blast');
     }).catch(function(){});
   }
@@ -3485,11 +3528,17 @@ var BlastBulananMonthGate={
 // terbuka; Bulanan lolos kalau gate Bulanan terbuka ATAU bulannya termasuk pengecualian
 // BlastBulananMonthGate). Case tanpa info (bulan/hwcz/termin kosong) sengaja LOLOS di dimensi itu
 // -- jangan over-hide data lama yg belum lengkap.
+// Bulan yang menentukan saklar satu kasus. Kasus 2027 hanya mengikuti bulan 2027.
+function bulanGerbang_(r){
+  var months=(r.cohortMonths||r.bulan||'').split(',').filter(Boolean);
+  if(isY27Rec_(r)){months=months.filter(function(m){return /27$/.test(m);});if(!months.length)months=[r.bulan];}
+  return months;
+}
 function applyBlastFullGate(recs,isSup){
   if(isSup)return recs;
   var _gateToday=localDateStr(new Date().toISOString());
   return recs.filter(function(r){
-    var months=(r.cohortMonths||r.bulan||'').split(',').filter(Boolean);
+    var months=bulanGerbang_(r);
     var monthOk=!months.length||months.some(function(m){return BlastMonthGate.isReleased(m);});
     if(!monthOk)return false;
 
@@ -4258,6 +4307,9 @@ var respUpsellFilter=[]; // CLM-08 (4a): work-order queue -- filter klaim upsell
 // record (baru kebukti sejak migrasi IndexedDB ngilangin plafon localStorage lama).
 var PAGE_SIZE=300;
 var mPage=0,wsPage=0,respPage=0;
+var mYear='26'; // Master & Assign: tahun yang ditampilkan ('27' = kasus Jan27 dari d.records27)
+function mSrc_(d){return(mYear==='27'&&y27Visible_())?(d.records27||[]):d.records;}
+function mResetOnYearSwitch_(){mSearch='';mAgent=[];mBulan=[];mLifecycle=[];mBlast=[];mResp=[];mPayment=[];mVisitTc=[];mHwcz=[];mPage=0;}
 var wlSearch='';
 var mLifecycle=[],mHwcz=[]; // CLM-08 (e): multi-select
 var mBulan=[]; // CLM-08 (e): multi-select
@@ -7505,7 +7557,7 @@ function renderLoginLog(){
 function masterRows(d){
   var me=Auth.getActive(),isSup=Auth.isSuperior(); // dihitung sekali, bukan per-row (mahal di 35k+ record)
   var s=mSearch.toLowerCase();
-  var filtered=d.records.filter(function(r){
+  var filtered=mSrc_(d).filter(function(r){
     // 11 Agu (operator): search kelewat email -- outlet ID/Nama/Merchant doang, agen sering nyari
     // pakai email (r.email = Email Outlet||Email User, r.emailUser = kolom Email User mentah/CLM-12,
     // bisa beda -- cek dua-duanya biar nggak kelewat).
@@ -7529,7 +7581,7 @@ function masterRows(d){
   // Simpan di var modul (bukan cuma tulis ke DOM) -- dipake renderMaster buat isi #master-count
   // di render PERTAMA, sebelum span-nya sendiri ada di DOM (masterRows() dipanggil pas nyusun
   // string innerHTML, jadi getElementById masih nemu DOM LAMA di render pertama).
-  masterCountText='Menampilkan '+filtered.length+' dari '+d.records.length+' data';
+  masterCountText='Menampilkan '+filtered.length+' dari '+mSrc_(d).length+' data';
   var cnt=document.getElementById('master-count');
   if(cnt)cnt.textContent=masterCountText;
   if(!filtered.length)return'<tr><td colspan="13" class="empty">Tidak ada data yang cocok</td></tr>';
@@ -7558,7 +7610,7 @@ function masterRows(d){
       +'<td>'+payBadge(r.paymentStatus,r.invoiceSent)+'</td>'
       +'<td><div class="row-tools">'
       +'<button class="action-btn ab-view" data-act="view" data-id="'+r.id+'">Lihat</button>'
-      +'<button class="action-btn ab-edit" data-act="assign" data-id="'+r.id+'">Assign</button>'
+      +(isY27Rec_(r)?'':'<button class="action-btn ab-edit" data-act="assign" data-id="'+r.id+'">Assign</button>')
       +(isGC?'':'<button class="action-btn ab-wl" data-act="gc" data-id="'+r.id+'">GC</button>')
       +'</div></td></tr>';
   }).join('')+pagerRow(13,mPage,totalPages,filtered.length,'master-prev-btn','master-next-btn');
@@ -7587,12 +7639,12 @@ function renderMaster(){
   });
   // Build bulan filter options from cohortMonths (each record may belong to multiple months)
   var _bulanSet=new Set();
-  d.records.forEach(function(r){(r.cohortMonths||r.bulan||'').split(',').forEach(function(b){if(b)_bulanSet.add(b);});});
+  mSrc_(d).forEach(function(r){(r.cohortMonths||r.bulan||'').split(',').forEach(function(b){if(b)_bulanSet.add(b);});});
   var bulanVals=[..._bulanSet].sort(function(a,b){
     var ORDER=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     return ORDER.indexOf(a)-ORDER.indexOf(b);
   });
-  var bulanOptsArr=bulanVals.map(function(b){return{value:b,label:b+' 26'};});
+  var bulanOptsArr=bulanVals.map(function(b){return{value:b,label:/27$/.test(b)?b.slice(0,-2)+' 27':b+' 26'};});
   var syncInfo=d.records.length>0?'<span style="font-size:11px;color:var(--tx3);margin-left:8px">'+d.records.length+' records tersimpan</span>':'';
   var lastSyncInfo='<span id="last-sync-info" style="font-size:11px;color:var(--tx3);margin-left:8px" title="Auto-sync jalan bila data >8 jam saat halaman dibuka">🕒 Terakhir sync: '+fmtSyncTime(getLastSyncAt())+'</span>';
   // Hitung rows + counter DULU (sebelum susun string innerHTML) -- biar #master-count keisi
@@ -7601,7 +7653,7 @@ function renderMaster(){
 
   document.getElementById('tab-content').innerHTML=
     '<div class="form-row" style="margin-bottom:10px;gap:8px;flex-wrap:wrap;align-items:center">'
-    +'<button class="btn btn-pri" id="assign-all-btn">⚡ Round-Robin Assign</button>'
+    +(mYear==='27'&&y27Visible_()?'':'<button class="btn btn-pri" id="assign-all-btn">⚡ Round-Robin Assign</button>')
     +'<div style="display:flex;align-items:center;gap:6px;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:4px 8px">'
     +'<label style="font-size:11px;font-weight:600;color:var(--tx3);white-space:nowrap">Sync Bulan:</label>'
     +'<select id="sync-month-sel" style="border:none;background:transparent;color:var(--tx);font-size:12px;font-weight:600;outline:none">'+monthOpts+'</select>'
@@ -7623,6 +7675,9 @@ function renderMaster(){
     +'</div>'
     +'<div class="frow">'
     +'<input class="fsearch" type="search" id="m-search" placeholder="🔍 Cari nama / ID / merchant / email / HP..." value="'+mSearch+'">'
+    +y27ToolbarHtml_(mYear,'master-year-sel')
+    +(mYear!=='27'&&y27Visible_()?'<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus + penugasan + respons Jan27">📥 Sync Jan27</button>':'')
+    +(mYear==='27'&&y27Visible_()?'<span style="font-size:11px;color:var(--tx3);align-self:center">2027: penugasan dari sheet Assign Jan27; Assign tidak tersedia di sini.</span>':'')
     +renderMultiSelect('mAgent','Agen',agentOptsArr,mAgent)
     +renderMultiSelect('mBulan','Periode',bulanOptsArr,mBulan)
     +renderMultiSelect('mLifecycle','Lifecycle',lcOptsArr,mLifecycle)
@@ -8864,11 +8919,47 @@ function renderResponse(){
 // ── TAB: BLAST WABA ────────────────────────────────────────────────────────
 // CLM-11 A4: rows-computation dipecah dari render, biar refreshBlastBody() (dipanggil pas
 // blastAgentFilter berubah) bisa refresh tbody DOANG -- pola sama refreshWsBody/refreshMasterBody.
+// Blast memuat kasus 2026 dan 2027 (yang sudah dimuat lewat Sync Jan27). Lintas tahun satu outlet satu siklus: kasus yang outletnya punya
+// siklus 2027 lebih baru (milik siapa pun) tidak ikut, supaya outlet tidak diblast dua kali.
+function blastLebihBaru_(a,b){
+  var x=String(a.expiryDate||''),y=String(b.expiryDate||'');
+  return x>y||(x===y&&String(a.expiredDateHistorical||'')>String(b.expiredDateHistorical||''));
+}
+function blastSemua_(d){var r27=y27Visible_()?(d.records27||[]):[];return r27.length?d.records.concat(r27):d.records;}
+function blastPool_(d,me,isSup){
+  var r27=y27Visible_()?(d.records27||[]):[];
+  // Bagi selain leader, kasus 2027 yang bulannya belum dibuka tidak masuk kumpulan sama sekali, supaya tidak menggantikan baris 2026
+  // (baik oleh dedupe lintas tahun di sini maupun oleh dedupe per outlet sesudahnya, yang berjalan sebelum gerbang).
+  if(!isSup)r27=r27.filter(function(r){return bulanGerbang_(r).some(function(m){return BlastMonthGate.isReleased(m);});});
+  var semua=r27.length?d.records.concat(r27):d.records;
+  var recs=isSup?semua:semua.filter(function(r){return r.assignedAgent===me;});
+  if(!r27.length)return recs;
+  var baru={};
+  r27.forEach(function(r){if(r.outletId&&(!baru[r.outletId]||blastLebihBaru_(r,baru[r.outletId])))baru[r.outletId]=r;});
+  return recs.filter(function(r){var n=r.outletId&&baru[r.outletId];return!n||n===r||!blastLebihBaru_(n,r);});
+}
+// Kunci filter Bln Expired: 'Jan' = seperti semula; expired tahun 2027 = 'Jan27'.
+function blastExpKey_(r){
+  var s=localDateStr(r.expiryDate);if(!s)return'';
+  return MONTH_KEYS[parseInt(s.slice(5,7),10)-1]+(s.slice(0,4)==='2027'?'27':'');
+}
+function blastExpOpts_(){
+  var ada={};blastSemua_(Store.get()).forEach(function(r){var k=blastExpKey_(r);if(/27$/.test(k))ada[k]=1;});
+  return MONTH_KEYS.map(function(m){return{value:m,label:m+' 26'};})
+    .concat(MONTH_KEYS.filter(function(m){return ada[m+'27'];}).map(function(m){return{value:m+'27',label:m+' 27'};}));
+}
+function blastInfo27_(d,me,isSup){
+  var r27=d.records27||[];
+  if(!r27.length)return'⚠ Kasus Jan27 belum ada di browser ini. Klik Sync Jan27 sebelum membuat CSV.';
+  if(!isSup&&!BlastMonthGate.isReleased('Jan27'))return'Kasus Jan27 belum dibuka leader untuk Blast.';
+  var n=isSup?r27.length:r27.filter(function(r){return r.assignedAgent===me;}).length;
+  return n+' kasus Jan27'+(isSup?'':' milik Anda')+' ikut dalam daftar · data disinkron '+y27Hm_(d.y27SyncedAt);
+}
 function blastFilteredRows(){
   var d=Store.get();
   var me=Auth.getActive();
   var isSup=Auth.isSuperior();
-  var recs=isSup?d.records:d.records.filter(function(r){return r.assignedAgent===me;});
+  var recs=blastPool_(d,me,isSup);
   // 22 Agu (operator): dedupe per outlet GLOBAL -- 1 outlet bisa punya banyak record historis (1 per
   // siklus renewal, recId=outletId+Expired Date Historical, by design sejak Spec CLM-01 awal proyek).
   // Blast WABA sebelum ini NOL dedup -- 1 outlet dengan N siklus lama nongol N kali di tabel/CSV blast,
@@ -8905,7 +8996,7 @@ function blastFilteredRows(){
   }
   // CLM-05 (operator 14 Jul): filter Termin (Bulanan/Tahunan) + Bulan Expired. Available agen+leader.
   if(blastTerminFilter.length)recs=recs.filter(function(r){return blastTerminFilter.indexOf(r.termin)>=0;});
-  if(blastExpMonthFilter.length)recs=recs.filter(function(r){var s=localDateStr(r.expiryDate);return s&&blastExpMonthFilter.indexOf(MONTH_KEYS[parseInt(s.slice(5,7),10)-1])>=0;});
+  if(blastExpMonthFilter.length)recs=recs.filter(function(r){var k=blastExpKey_(r);return!!k&&blastExpMonthFilter.indexOf(k)>=0;});
   // 22 Agu (operator): range tanggal Exp (Historical), leader-only, beda dari Bln Expired di atas
   // (yg berbasis Expired Date LATEST + bucket bulan doang, bukan range tanggal presisi).
   if(isSup&&(blastExpHistFrom||blastExpHistTo))recs=recs.filter(function(r){
@@ -9074,6 +9165,10 @@ function renderBlast(){
           return'<label style="font-size:11px;display:flex;align-items:center;gap:4px;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:4px 8px">'
             +'<input type="checkbox" class="month-gate-chk" data-month="'+m+'"'+(on?' checked':'')+'>'+m+' 26</label>';
         }).join('')
+      +BLAST27_BULAN.map(function(m){
+          return'<label style="font-size:11px;display:flex;align-items:center;gap:4px;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:4px 8px">'
+            +'<input type="checkbox" class="month27-gate-chk" data-month="'+m+'"'+(BlastMonthGate.isReleased(m)?' checked':'')+'>'+m.slice(0,-2)+' 27</label>';
+        }).join('')
       +'</div>'
       +'</div>'
     ):'')
@@ -9158,9 +9253,12 @@ function renderBlast(){
     +'</div></div>'
     // CLM-05 (operator 14 Jul): filter Termin/Bulan Expired. Available SEMUA (agen+leader). "Yg diblast
     // hari ini" dihandle dropdown Jadwal Blast di toolbar atas (WYSIWYG), bukan filter bulan.
+    +(y27Visible_()?'<div class="frow" style="margin-bottom:10px;gap:8px;flex-wrap:wrap;align-items:center">'
+      +'<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus, penugasan, dan respons Jan27">📥 Sync Jan27</button>'
+      +'<span style="font-size:12px;color:var(--tx2)">'+blastInfo27_(Store.get(),Auth.getActive(),isSup)+'</span></div>':'')
     +'<div class="frow" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">'
     +renderMultiSelect('blastTerminFilter','Termin',[{value:'Bulanan',label:'Bulanan'},{value:'Tahunan',label:'Tahunan'}],blastTerminFilter)
-    +renderMultiSelect('blastExpMonthFilter','Bln Expired',MONTH_KEYS.map(function(m){return{value:m,label:m+' 26'};}),blastExpMonthFilter)
+    +renderMultiSelect('blastExpMonthFilter','Bln Expired',blastExpOpts_(),blastExpMonthFilter)
     +renderMultiSelect('blastHwczFilter','Potensi (HWCZ)',blastHwczOpts(),blastHwczFilter)
     +renderMultiSelect('blastPaketFilter','Paket',blastPaketOpts(),blastPaketFilter)
     +renderMultiSelect('blastRespFilter','Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),blastRespFilter)
@@ -11715,7 +11813,7 @@ function openCsvModal(){
   var d=Store.get();
   var me=Auth.getActive();
   var isSup=Auth.isSuperior();
-  var recs=isSup?d.records:d.records.filter(function(r){return r.assignedAgent===me;});
+  var recs=blastPool_(d,me,isSup);
   // 22 Agu (operator): dedupe per outlet GLOBAL -- 1 outlet bisa punya banyak record historis (1 per
   // siklus renewal, recId=outletId+Expired Date Historical, by design sejak Spec CLM-01 awal proyek).
   // Blast WABA sebelum ini NOL dedup -- 1 outlet dengan N siklus lama nongol N kali di tabel/CSV blast,
@@ -12057,6 +12155,7 @@ function handleAssignOne(id){
   var d=Store.get();
   var r=findRec_(d,id);
   if(!r)return;
+  if(isY27Rec_(r)){toast('Penugasan kasus 2027 diambil dari sheet Assign; tidak bisa diubah di sini.');return;}
   var agentSel=prompt('Assign "'+r.outletName+'" ke agen:\n'+AGENTS.join(', ')+'\n\nTuliskan nama agen:');
   if(!agentSel)return;
   var found=AGENTS.find(function(a){return a.toLowerCase()===agentSel.toLowerCase();});
@@ -12102,11 +12201,11 @@ function handleExportCsv(){
   var d=Store.get();
   var headers=['id','outletName','expiryDate','phone','assignedAgent','email','productPackage','blastStatus','lastBlastAt','responseCategory','responseDetail','responseNote'];
   var rows=[headers.join(',')];
-  d.records.forEach(function(r){
+  mSrc_(d).forEach(function(r){
     var resp=r.response||{};
     rows.push([r.id,cleanCsvField(r.outletName),r.expiryDate||'',r.phone||'',cleanCsvField(r.assignedAgent||''),cleanCsvField(r.email||''),cleanCsvField(r.productPackage||''),r.blastStatus||'',r.lastBlastAt||'',resp.category||'',resp.detail||'',cleanCsvField(resp.note||'')].join(','));
   });
-  downloadCSV(rows.join('\n'),'clm_export_'+new Date().toISOString().slice(0,10)+'.csv');
+  downloadCSV(rows.join('\n'),'clm_export_'+(mYear==='27'&&y27Visible_()?'2027_':'')+new Date().toISOString().slice(0,10)+'.csv');
   toast('Export CSV berhasil');
 }
 
@@ -12925,19 +13024,19 @@ function phoneIsGcFlagged(r){
 // (dulu hardcode label HWCZ yang salah konsep, nggak pernah match -- lihat catatan lifecycleBadge).
 var LIFECYCLE_ORDER=['active','grace_period','hot_period','cold_period','zombie_period'];
 function masterLifecycleOpts(){
-  var set={};Store.get().records.forEach(function(r){var l=String(r.lifecycleStatus||'').trim();if(l)set[l]=1;});
+  var set={};mSrc_(Store.get()).forEach(function(r){var l=String(r.lifecycleStatus||'').trim();if(l)set[l]=1;});
   return Object.keys(set).sort(function(a,b){var ia=LIFECYCLE_ORDER.indexOf(a),ib=LIFECYCLE_ORDER.indexOf(b);if(ia<0)ia=99;if(ib<0)ib=99;return ia-ib||a.localeCompare(b);}).map(function(l){return{value:l,label:l};});
 }
 // 22 Agu (operator): opsi filter Status Visit TC dari nilai distinct r.visitTC.statusVisit yang
 // BENERAN ada di data (bukan daftar hardcoded -- sheet Visit TC bisa nambah kategori baru kapan aja).
 function masterVisitTcOpts(){
-  var set={};Store.get().records.forEach(function(r){if(r.visitTC&&r.visitTC.statusVisit)set[r.visitTC.statusVisit]=1;});
+  var set={};mSrc_(Store.get()).forEach(function(r){if(r.visitTC&&r.visitTC.statusVisit)set[r.visitTC.statusVisit]=1;});
   return Object.keys(set).sort().map(function(v){return{value:v,label:v};}).concat([{value:'__none__',label:'Belum ada Visit TC'}]);
 }
 // CLM-05 (operator 14 Jul): opsi filter Potensi (HWCZ = Hot/Warm/Cold/Zombie) dari nilai distinct di records.
 var HWCZ_ORDER=['Hot','Warm','Cold','Zombie'];
 function blastHwczOpts(){
-  var set={};Store.get().records.forEach(function(r){var h=String(r.hwcz||'').trim();if(h)set[h]=1;});
+  var set={};blastSemua_(Store.get()).forEach(function(r){var h=String(r.hwcz||'').trim();if(h)set[h]=1;});
   return Object.keys(set).sort(function(a,b){var ia=HWCZ_ORDER.indexOf(a),ib=HWCZ_ORDER.indexOf(b);if(ia<0)ia=99;if(ib<0)ib=99;return ia-ib||a.localeCompare(b);}).map(function(h){return{value:h,label:h};});
 }
 // 23 Okt (request operator, urgent): opsi filter Paket di Blast WABA = nilai DISTINCT paket AKTIF outlet (r.packageTier, kolom "Support Name Historical": STARTER/ADVANCE/ENTERPRISE/...)
@@ -12947,7 +13046,7 @@ var BLAST_PAKET_ORDER=['STARTER BASIC','STARTER','ADVANCE','ENTERPRISE','PRIME',
 function blastPaketKey(r){return String(r&&r.packageTier||'').trim().toUpperCase();}
 function blastPaketOpts(){
   var set={};
-  Store.get().records.forEach(function(r){var t=String(r.packageTier||'').trim();if(t){var k=t.toUpperCase();if(!set[k])set[k]=t;}});
+  blastSemua_(Store.get()).forEach(function(r){var t=String(r.packageTier||'').trim();if(t){var k=t.toUpperCase();if(!set[k])set[k]=t;}});
   return Object.keys(set).sort(function(a,b){var ia=BLAST_PAKET_ORDER.indexOf(a),ib=BLAST_PAKET_ORDER.indexOf(b);if(ia<0)ia=99;if(ib<0)ib=99;return ia-ib||a.localeCompare(b);})
     .map(function(k){return{value:k,label:set[k]};}).concat([{value:'__none__',label:'(Tanpa data paket)'}]);
 }
@@ -13322,7 +13421,7 @@ function syncBroadcastLogOnly(syncOpts){
     var rows=json.data||[];
     var d=Store.get();
     var byPhone={};
-    d.records.forEach(function(r){
+    blastSemua_(d).forEach(function(r){
       recordPhoneVariants(r).forEach(function(p){(byPhone[p]=byPhone[p]||[]).push(r);});
     });
     var nUpdated=0,nUnmatched=0;
@@ -13862,8 +13961,8 @@ tabContent.addEventListener('click',function(e){
   else if(tgt.id==='blast-exphist-clear'){blastExpHistFrom='';blastExpHistTo='';blastPage=0;renderBlast();}
   else if(tgt.id==='blast-prev'){if(blastPage>0){blastPage--;refreshBlastBody();}}
   else if(tgt.id==='blast-next'){blastPage++;refreshBlastBody();}
-  else if(tgt.id==='month-gate-all'){MONTH_KEYS.forEach(function(m){BlastMonthGate.setReleased(m,true);});BlastMonthGate.push();toast('Semua bulan dibuka ke agen');renderBlast();}
-  else if(tgt.id==='month-gate-none'){MONTH_KEYS.forEach(function(m){BlastMonthGate.setReleased(m,false);});BlastMonthGate.push();toast('Semua bulan ditutup (HANYA Sekar yg bisa lihat)');renderBlast();}
+  else if(tgt.id==='month-gate-all'){MONTH_KEYS.forEach(function(m){BlastMonthGate.setReleased(m,true);});BlastMonthGate.push();toast('Semua bulan dibuka ke agen');blast27Atur_(BLAST27_BULAN,true);renderBlast();}
+  else if(tgt.id==='month-gate-none'){MONTH_KEYS.forEach(function(m){BlastMonthGate.setReleased(m,false);});BlastMonthGate.push();toast('Semua bulan ditutup (HANYA Sekar yg bisa lihat)');blast27Atur_(BLAST27_BULAN,false);renderBlast();}
   else if(tgt.id==='wl-new-submit'){
     var phoneV=(document.getElementById('wl-new-phone')||{}).value||'';
     var outletIdV=(document.getElementById('wl-new-outlet-id')||{}).value||'';
@@ -14030,6 +14129,7 @@ tabContent.addEventListener('change',function(e){
   }
   if(tgt.classList&&tgt.classList.contains('rn-chk')){rnToggleChk_(tgt);return;}
   if(tgt.id==='rn-chk-all'){rnToggleAll_(tgt.checked);return;}
+  if(tgt.id==='master-year-sel'){mYear=tgt.value==='27'?'27':'26';mResetOnYearSwitch_();renderTab('master');return;}
   if(tgt.id==='ws-year-sel'){wsYear=tgt.value==='27'?'27':'26';wsResetOnYearSwitch_();renderTab('worksheet');return;} // 26 Okt: pemilih tahun Worksheet
   if(tgt.id==='resp-year-sel'){respYear=tgt.value==='27'?'27':'26';respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respPage=0;renderTab('response');return;}
   if(tgt.id==='ws-exp-start'){wsExpStart=tgt.value;refreshWsBody();return;}
@@ -14054,6 +14154,7 @@ tabContent.addEventListener('change',function(e){
     });
   }
   if(tgt.id==='hide-paid-chk'){blastHidePaid=tgt.checked;blastPage=0;renderBlast();}
+  if(tgt.classList.contains('month27-gate-chk')){blast27Atur_([tgt.dataset.month],tgt.checked);return;}
   if(tgt.classList.contains('month-gate-chk')){
     BlastMonthGate.setReleased(tgt.dataset.month,tgt.checked);
     BlastMonthGate.push(); // CLM-13 v56: push ke GAS -> agen baca gate yg bener
