@@ -11370,6 +11370,48 @@ function normVisitIsian_(ia){
   }
   return out.length?out:null;
 }
+// Jendela "Lihat": catatan nomor (NOMOR_DASHBOARD) baca-saja. Aturan lihat sama dengan daftar nomor di Update Respons:
+// hanya leader dan pemilik kasus (server nomorBaca memeriksa hal yang sama). Nilai ditampilkan apa adanya.
+function nomorLihatBoleh_(r){
+  var me=Auth.getActive();
+  return!!((Auth.isSuperior()||(me&&me===r.assignedAgent))&&r.outletId&&nomorBulanKunci_(r));
+}
+function nomorLihatHtml_(r){
+  if(!nomorLihatBoleh_(r))return'';
+  return'<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bdr)">'
+    +'<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">📞 Cek nomor (catatan agen)</div>'
+    +'<div id="nomor-lihat" style="font-size:12px;color:var(--tx3)">Memuat catatan nomor...</div></div>';
+}
+function nomorLihatBaris_(x){
+  function b(label,nilai){return nilai?'<div><span style="color:var(--tx3)">'+label+':</span> '+nilai+'</div>':'';}
+  var w=String(x.waktu||''),oleh=String(x.oleh||'');
+  return'<div style="padding:4px 0;border-bottom:1px dashed var(--bdr);color:var(--tx2)">'
+    +'<div style="font-weight:600">'+engEsc(x.nomor)+'</div>'
+    +b('Preferensi',x.preferensi?engEsc(x.preferensi)+(x.alasan?' ('+engEsc(x.alasan)+')':''):'')
+    +b('Hasil cek',engEsc(x.indikasi||''))
+    +b('Status pencarian',engEsc(x.status||''))
+    +b('Nomor alternatif',engEsc(x.alternatif||''))
+    +b('Catatan',engEsc(x.catatan||''))
+    +b('Link bukti',x.link?dtlLink_(x.link):'')
+    +(oleh||w?'<div style="font-size:11px;color:var(--tx3)">Diisi terakhir'+(oleh?' oleh '+engEsc(oleh):'')+(w?' · '+engEsc(fmtDate(w)):'')+'</div>':'')
+    +'</div>';
+}
+var _nomorLihatSeq=0;
+function nomorLihatMuat_(r){
+  var kotak=document.getElementById('nomor-lihat');
+  var seq=++_nomorLihatSeq;
+  if(!kotak||!nomorLihatBoleh_(r))return;
+  var th27=/27$/.test(nomorBulanKunci_(r));
+  var ket2026=th27?'':'<div style="font-size:11px;color:var(--tx3);margin-top:4px">Status cek/pencarian bulan 2026 diisi di sheet NOMOR_STATUS.</div>';
+  return nomorPanggil_({action:'nomorBaca',bulan:nomorBulanKunci_(r),outletId:String(r.outletId||'')}).then(function(j){
+    if(seq!==_nomorLihatSeq||document.getElementById('nomor-lihat')!==kotak)return; // jendela sudah berganti kasus
+    if(!Array.isArray(j.data))throw new Error('balasan server tidak sah');
+    kotak.innerHTML=(j.data.length?j.data.map(nomorLihatBaris_).join(''):'Belum ada catatan nomor untuk kasus ini.')+ket2026;
+  }).catch(function(e){
+    if(seq!==_nomorLihatSeq||document.getElementById('nomor-lihat')!==kotak)return;
+    kotak.textContent='⚠ Catatan nomor gagal dimuat ('+e.message+'). Tutup lalu buka lagi.';
+  });
+}
 function openDetail(id){
   var d=Store.get();
   var r=findRec_(d,id);
@@ -11441,6 +11483,7 @@ function openDetail(id){
         }).join('')
         +'</div>';
     })()
+    +nomorLihatHtml_(r)
     // 22 Agu (operator): section Visit TC -- field TERPISAH (r.visitTC), bukan digabung ke Kategori/
     // Detail di atas (yang sumbernya blast response biasa). Flag "double" MUNCUL DI SINI kalau case
     // ini juga punya response biasa (r.response.category keisi) -- bukan dihapus otomatis, cuma
@@ -11482,6 +11525,7 @@ function openDetail(id){
         +'</div>'
       :'');
   openModal('detail-modal');
+  nomorLihatMuat_(r);
 }
 
 function openResp(id){
