@@ -305,6 +305,7 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
     <button class="ntab" data-tab="response">💬 Response Update</button>
     <button class="ntab" data-tab="ceknomor">📞 Cek Nomor</button>
     <button class="ntab" data-tab="blast">📲 Blast WABA</button>
+    <button class="ntab" data-tab="bau" style="display:none">📣 Program BAU</button>
     <button class="ntab" data-tab="watchlist">🚫 Watchlist GC</button>
     <button class="ntab" data-tab="klopos">📅 KLOPOS Daily</button>
     <button class="ntab" data-tab="churntrend">📈 Churn Trend</button>
@@ -2968,6 +2969,154 @@ function nomorSaring_(rows){
   }).catch(function(){return{ok:false};});
 }
 var _nomorCsvSeq=0;
+// ── Program BAU (leader). Isi CSV = blok unggah tab WO di sheet (lewat server). Klien hanya: buang nomor internal/GC
+// dan "Stop", menambah nomor alternatif, memecah nomor kembar, menaruh nomor test di berkas pertama. ──
+var BAU_PROGRAM_=[['h14','H-14 Tahunan'],['h7','H-7 Tahunan'],['h5b','H-5 Bulanan'],['h1','H+1 Tahunan & Bulanan'],['h7p','H+7 Tahunan & Bulanan']];
+var _bau={program:'h14',data:null,lap:null,seq:0,galat:'',muat:''};
+function bauHtml_(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+// Sel yang diawali = + - @ tidak boleh dibaca sebagai rumus saat CSV dibuka.
+function bauSel_(v){var t=cleanCsvField(v);return /^[=+\-@]/.test(t)&&!/^[+\-]?[\d. ]+$/.test(t)?"'"+t:t;}
+function bauAlternatif_(semua){
+  var peta={};
+  semua.forEach(function(r){
+    var id=String(r.outletId||'');if(!id)return;
+    var a=peta[id]||(peta[id]=[]);
+    nomorKasus_(r,r.response).forEach(function(x){if(a.indexOf(x.nomor)<0)a.push(x.nomor);});
+  });
+  return peta;
+}
+// Satu baris per nomor: nomor di sheet dulu, lalu alternatif outlet itu. Nomor yang sama untuk outlet yang sama cukup sekali.
+function bauBaris_(bagian,alt,hariIni){
+  var rows=[],lihat={},buang={tidakSah:0,internal:0,sama:0},nAlt=0;
+  bagian.forEach(function(b){
+    b.baris.forEach(function(x){
+      var calon=[x.hp].concat((alt[x.outlet]||[]).filter(function(n){return n!==x.hp;}));
+      var tanda=x.v.slice(1).join('\u0001');
+      calon.forEach(function(n,i){
+        if(isBlastDummyPhone(n)||!isValidPhone(n)){buang.tidakSah++;return;}
+        if(gcBlocksBlast(n)){buang.internal++;return;}
+        var k=n+'\u0001'+tanda;
+        if(lihat[k]){buang.sama++;return;}
+        lihat[k]=1;if(i)nAlt++;
+        rows.push({phone:n,v:[n].concat(x.v.slice(1)),header:b.header,record:{expiryDate:hariIni}});
+      });
+    });
+  });
+  return{rows:rows,buang:buang,alternatif:nAlt};
+}
+// Header dua tab bisa berbeda (Tahunan vs Bulanan): satu kelompok berkas per susunan header.
+function bauBerkas_(rows,perFile,test,nama){
+  var kel=[],peta={};
+  rows.forEach(function(r){var k=r.header.join('\u0001');if(!peta[k])kel.push(peta[k]={header:r.header,rows:[]});peta[k].rows.push(r);});
+  var files=[];
+  kel.forEach(function(g,gi){
+    var tanda=g.header.map(function(_,i){return i;});
+    var testBaris=(gi?[]:test).map(function(p){return[cleanCsvField(p)].concat(tanda.slice(1).map(function(){return'[TEST]';})).join(',');});
+    var isi=g.rows.map(function(r){return r.v.map(bauSel_).join(',');});
+    csvBagiBerkas_(csvPutaran_(g.rows,isi),perFile,testBaris.length).forEach(function(bg,i){
+      files.push({name:nama+(kel.length>1?'_'+(gi+1):'')+bg.akhiran+'.csv',content:[g.header.map(cleanCsvField).join(',')].concat(i?[]:testBaris).concat(bg.baris).join('\n')});
+    });
+  });
+  return files;
+}
+function bauPanggil_(payload){
+  return _gasPostWithRetry(payload,0,{timeoutMs:90000,noRetryOnTimeout:true}).then(function(j){
+    if(!j||j.ok!==true)throw new Error((j&&j.error)||'balasan server tidak sah');
+    return j;
+  });
+}
+function bauMuat_(apa){
+  var seq=++_bau.seq;_bau.galat='';_bau.muat=apa;
+  if(apa==='wo')_bau.data=null;else _bau.lap=null;
+  renderBau();
+  bauPanggil_(apa==='wo'?{action:'bauWo',program:_bau.program}:{action:'bauLaporan'}).then(function(j){
+    if(seq!==_bau.seq)return;
+    _bau.muat='';if(apa==='wo')_bau.data=j;else _bau.lap=j;
+    if(currentTab==='bau')renderBau();
+  }).catch(function(e){
+    if(seq!==_bau.seq)return;
+    _bau.muat='';_bau.galat=String(e&&e.message||e);
+    if(currentTab==='bau')renderBau();
+  });
+}
+function bauIsiHtml_(){
+  var d=_bau.data;if(!d)return'';
+  var basi=d.bagian.filter(function(b){return b.segar===false;});
+  var ragu=d.bagian.filter(function(b){return b.segar===null;});
+  var h=Store.get(),semua=(h.records||[]).concat(h.records27||[]);
+  var hasil=bauBaris_(d.bagian,bauAlternatif_(semua),d.hariIni);
+  _bau.hasil=hasil;
+  var out='<div class="card" style="padding:14px;margin-top:10px;font-size:13px">'
+    +d.bagian.map(function(b){return'<div>Tab <strong>'+bauHtml_(b.tab)+'</strong>: '+b.baris.length+' baris'+(b.tglTab?' · tanggal '+bauHtml_(b.tglTab):' · tanggal tidak terbaca')+(b.dibuang?' · '+b.dibuang+' baris tidak cocok tanggal/status, tidak diambil':'')+(b.bayarBaru?' · '+b.bayarBaru+' dibuang karena sudah ada pembayaran 20 hari terakhir':'')+'</div>';}).join('')
+    +'<div style="margin-top:8px">Siap kirim: <strong>'+hasil.rows.length+'</strong> pesan ('+hasil.alternatif+' ke nomor alternatif). Dikeluarkan: '+hasil.buang.internal+' internal/GC, '+hasil.buang.tidakSah+' nomor tidak sah, '+hasil.buang.sama+' dobel.</div>';
+  if(basi.length)return out+'<div style="margin-top:8px;color:var(--red,#dc2626)">Tab '+basi.map(function(b){return bauHtml_(b.tab);}).join(', ')+' belum bertanggal hari ini ('+bauHtml_(d.hariIni)+'). CSV tidak bisa dibuat; segarkan sheet lalu muat lagi.</div></div>';
+  if(ragu.length)out+='<label style="display:block;margin-top:8px"><input type="checkbox" id="bau-yakin"> Saya sudah cek di sheet bahwa tab '+ragu.map(function(b){return bauHtml_(b.tab);}).join(', ')+' berisi daftar hari ini.</label>';
+  out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
+    +'<label>Per berkas <input type="number" id="bau-perfile" value="50" min="1" style="width:80px"></label>'
+    +'<label>Nomor test <input type="text" id="bau-test" placeholder="pisah koma" style="width:220px"></label>'
+    +'<button class="btn" id="bau-csv">⬇ Buat CSV</button></div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan.</div>';
+  return out+'</div>';
+}
+function bauLaporanHtml_(){
+  var l=_bau.lap;if(!l)return'';
+  return Object.keys(l.data).map(function(n){
+    var d=l.data[n];
+    if(d.error)return'<div class="card" style="padding:14px;margin-top:10px">'+bauHtml_(n)+': '+bauHtml_(d.error)+'</div>';
+    return'<div class="ov-section"><div class="ov-section-title">'+(n==='DASH_HARIAN'?'Hasil harian':'Funnel')+' (sejak 10 Nov)</div>'
+      +'<div style="overflow:auto;max-height:60vh;border:1px solid var(--bdr);border-radius:var(--rs)"><table style="border-collapse:collapse;font-size:12px;white-space:nowrap">'
+      +d.baris.map(function(r,i){return'<tr>'+r.map(function(x,k){return'<td style="border:1px solid var(--bdr);padding:3px 8px'+(k<d.label?';position:sticky;left:0;background:var(--sur2)':';text-align:right')+(i===0?';font-weight:600':'')+'">'+bauHtml_(x)+'</td>';}).join('')+'</tr>';}).join('')
+      +'</table></div></div>';
+  }).join('')+'<div style="font-size:11px;color:var(--tx3)">Angka diambil apa adanya dari Dashboard BAU. Kolom "Total Nov" masih mencakup 1–9 Nov.</div>';
+}
+function renderBau(){
+  var el=document.getElementById('tab-content');if(!el)return;
+  if(!Auth.isSuperior()){el.innerHTML='<div class="card" style="padding:14px">Hanya untuk leader.</div>';return;}
+  el.innerHTML='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><strong style="font-size:16px">📣 Program BAU</strong>'
+    +'<select id="bau-program">'+BAU_PROGRAM_.map(function(p){return'<option value="'+p[0]+'"'+(p[0]===_bau.program?' selected':'')+'>'+bauHtml_(p[1])+'</option>';}).join('')+'</select>'
+    +'<button class="btn" id="bau-ambil">Ambil daftar hari ini</button><button class="btn btn-sec" id="bau-lap">Lihat laporan</button></div>'
+    +(_bau.muat?'<div style="font-size:13px;color:var(--tx2)">Memuat dari sheet…</div>':'')
+    +(_bau.galat?'<div class="card" style="padding:12px;color:var(--red,#dc2626)">Gagal: '+bauHtml_(_bau.galat)+'</div>':'')
+    +bauIsiHtml_()+bauLaporanHtml_();
+  document.getElementById('bau-program').onchange=function(){_bau.program=this.value;_bau.data=null;_bau.seq++;_bau.muat='';_bau.galat='';renderBau();};
+  document.getElementById('bau-ambil').onclick=function(){bauMuat_('wo');};
+  document.getElementById('bau-lap').onclick=function(){bauMuat_('lap');};
+  var btn=document.getElementById('bau-csv');if(btn)btn.onclick=bauUnduh_;
+}
+// Cek preferensi per 5000 nomor; satu saja gagal = tidak ada CSV.
+function bauSaringStop_(rows){
+  var sisa=[],stop=0,ren=0,i=0;
+  function lanjut(){
+    if(i>=rows.length)return Promise.resolve({ok:true,rows:sisa,stop:stop,renewal:ren});
+    var potong=rows.slice(i,i+5000);i+=5000;
+    return nomorSaring_(potong).then(function(h){
+      if(!h.ok)return{ok:false};
+      sisa=sisa.concat(h.rows);stop+=h.stop;ren+=h.renewal;return lanjut();
+    });
+  }
+  return lanjut();
+}
+function bauUnduh_(){
+  var d=_bau.data,btn=document.getElementById('bau-csv');if(!d||!btn||!_bau.hasil)return;
+  var kini=new Date(Date.now()+7*3600000).toISOString().slice(0,10); // WIB
+  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "Ambil daftar hari ini" lagi.',6000);return;}
+  var yakin=document.getElementById('bau-yakin');
+  if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
+  if(!_bau.hasil.rows.length){toast('Tidak ada baris untuk dikirim.');return;}
+  var perFile=parseInt(document.getElementById('bau-perfile').value,10)||50;if(perFile<1)perFile=50;
+  var test=document.getElementById('bau-test').value.split(/[,;\s]+/).map(normPhone).filter(function(p){return isValidPhone(p);});
+  var seq=_bau.seq;btn.disabled=true;btn.textContent='⏳ Mengecek preferensi…';
+  bauSaringStop_(_bau.hasil.rows).then(function(h){
+    btn.disabled=false;btn.textContent='⬇ Buat CSV';
+    if(seq!==_bau.seq||currentTab!=='bau')return;
+    if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
+    var nama='bau_'+_bau.program+'_'+d.hariIni;
+    var files=bauBerkas_(h.rows,perFile,test,nama);
+    if(!files.length){toast('Semua nomor tersaring. CSV tidak dibuat.',5000);return;}
+    if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" dikeluarkan. Lanjut download '+files.length+' berkas?'))return;
+    var i=0;(function lanjut(){if(i>=files.length){toast(files.length+' berkas didownload · '+h.rows.length+' pesan');return;}downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);})();
+  }).catch(function(){btn.disabled=false;btn.textContent='⬇ Buat CSV';toast('⚠ CSV tidak dibuat (galat tak terduga).',6000);});
+}
 function nomorStopMuat_(kotak){
   var els=Array.prototype.slice.call(kotak.querySelectorAll('.nomor-stop'));
   if(!els.length)return;
@@ -11198,6 +11347,7 @@ function renderTab(tab){
     case 'response':renderResponse();break;
     case 'ceknomor':renderCekNomor();break;
     case 'blast':renderBlast();break;
+    case 'bau':renderBau();break;
     case 'watchlist':renderWatchlist();break;
     case 'klopos':renderKlopos();break;
     case 'churntrend':renderChurnTrend();break;
@@ -15747,7 +15897,7 @@ function startApp(){
   // 4 Agu (operator): "Master & Assign" + "Kelola Target" juga -- dua-duanya UDAH punya guard
   // function-level (renderMaster/renderTargetsManage nolak non-leader), cuma tombol nav-nya belum
   // ikut disembunyiin. Pola sama persis, list-driven biar nggak dupikasi 3x querySelector.
-  ['konfigakun','master','targetsmanage','loginlog'].forEach(function(tabKey){
+  ['konfigakun','master','targetsmanage','loginlog','bau'].forEach(function(tabKey){
     var tabBtn=document.querySelector('.ntab[data-tab="'+tabKey+'"]');
     if(tabBtn)tabBtn.style.display=Auth.isSuperior()?'':'none';
   });
