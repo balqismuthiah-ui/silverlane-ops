@@ -236,6 +236,8 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
 .cfg-title{font-size:13px;font-weight:700;color:var(--tx2);margin-bottom:8px}
 /* COMPACT TABLE */
 .ctbl th,.ctbl td{padding:5px 8px;font-size:12px}
+.tpl-tbl th,.tpl-tbl td{padding:5px 4px}
+.tpl-tbl .row-tools{gap:2px}
 /* TEST PREVIEW */
 .test-msg{background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:12px;font-size:12px;white-space:pre-wrap;font-family:monospace;color:var(--tx2);max-height:280px;overflow-y:auto;margin-top:8px}
 /* PAY INFO */
@@ -1188,8 +1190,8 @@ function isUserTrx(r){ return rawUserCat(r)==='user_trx'; }
 // dipakai konsisten sama card + daily breakdown (satu definisi, bukan diketik ulang).
 function isMovingLead(r,period){
   var mi=MONTH_KEYS.indexOf(period); if(mi<0)return false;
-  var last=new Date(2026,mi+1,0).getDate();
-  var eom='2026-'+String(mi+1).padStart(2,'0')+'-'+String(last).padStart(2,'0');
+  var th=claimYearOf_(period),last=new Date(th,mi+1,0).getDate();
+  var eom=th+'-'+String(mi+1).padStart(2,'0')+'-'+String(last).padStart(2,'0');
   return !!(r.expiryDate&&r.expiryDate>eom);
 }
 // CLM-12: conversion moving-leads yg dipakai bareng card + daily breakdown. Satu definisi,
@@ -1256,11 +1258,11 @@ var KLOPOS_BLOCKS=[
 ];
 function kloposDaysInMonth(monthKey){
   var mi=MONTH_KEYS.indexOf(monthKey);
-  return mi<0?30:new Date(2026,mi+1,0).getDate();
+  return mi<0?30:new Date(claimYearOf_(monthKey),mi+1,0).getDate();
 }
 function kloposDayStr(monthKey,day){
   var mi=MONTH_KEYS.indexOf(monthKey);
-  return'2026-'+String(mi+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+  return claimYearOf_(monthKey)+'-'+String(mi+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
 }
 // Scope ke cohort-bulan (assignment) + termin seksi (null = All Termin, union nol-filter).
 // Pola sama kayak convMovRecs/aMovRecs (2793/2823) -- recs blm di-scope bulan sampe sini.
@@ -2355,7 +2357,7 @@ function computeAgentMtdCompare(fieldArr,agentName,curPeriod,prevPeriod,dayCap,p
 // Total 8 target Personal TIDAK harus match target Team — independen, jangan divalidasi silang.
 function computeTargetActual(target,allRecs,agentName){
   var period=target.period;
-  var periodRecs=period?cohortRecs_(allRecs,period):allRecs;
+  var periodRecs=period?cohortRecs_(y27Src_(allRecs,period),period):allRecs;
   // CLM-11 Fase F: MRR per-paket -- SELALU team-scope, byPaket bukan single-value, jadi bypass di
   // paling awal (sebelum cek personal/team) kayak sku:/upsell_revenue_tier di bawah.
   if(target.metricKey==='mrr_per_paket'){
@@ -2389,13 +2391,13 @@ function computeTargetActual(target,allRecs,agentName){
   var claimMonthRev=periodIdxRev>=0?claimStr_(target.period):null;
   if(target.metricKey==='review_maps'||target.metricKey==='review_playstore'){
     var platRev=target.metricKey==='review_maps'?'maps':'playstore';
-    var cntRev=0;
+    var cntRev=0,recsRev=claimMonthRev?y27KlaimRecs_(allRecs,platRev,claimMonthRev):allRecs;
     if(target.scope==='personal'&&agentName){
-      allRecs.forEach(function(r){cntRev+=claimMonthRev?upsellApprovedCountInMonth(r,platRev,agentName,claimMonthRev):upsellApprovedCount(r,platRev,agentName);});
+      recsRev.forEach(function(r){cntRev+=claimMonthRev?upsellApprovedCountInMonth(r,platRev,agentName,claimMonthRev):upsellApprovedCount(r,platRev,agentName);});
       var ovrRev=target.personalOverrides||{};
       return{actual:cntRev,unit:'',denom:0,effectiveTarget:(ovrRev[agentName]!=null)?ovrRev[agentName]:target.targetValue};
     }
-    allRecs.forEach(function(r){cntRev+=claimMonthRev?upsellApprovedCountInMonth(r,platRev,null,claimMonthRev):upsellApprovedCount(r,platRev);});
+    recsRev.forEach(function(r){cntRev+=claimMonthRev?upsellApprovedCountInMonth(r,platRev,null,claimMonthRev):upsellApprovedCount(r,platRev);});
     return{actual:cntRev,unit:'',denom:0,effectiveTarget:target.targetValue*nAgentsRev,effectiveTargetImproved:(target.targetValueImproved!=null)?target.targetValueImproved*nAgentsRev:null};
   }
   // 25 Sep: NPS -- pola SAMA PERSIS review_maps/review_playstore di atas, cuma sumber count-nya
@@ -2549,10 +2551,15 @@ function npsY27Tambahan_(){
   var d=Store.get(),r27=y27Recs_(d);
   if(!r27.length)return[];
   var ada={};
-  (d.records||[]).forEach(function(r){if(npsApprovedCount(r)){ada[npsKunci_(r)]=true;ada[npsKunciBukti_(r)]=true;}});
+  // Bulan klaim lama: baris 2026 tetap didahulukan. Bulan klaim >= 2027 diadu bersama di npsRecs_.
+  (d.records||[]).forEach(function(r){if(npsApprovedCount(r)&&!(Number(String(r.nps.claimMonth||'').split(' ')[1])>=2027)){ada[npsKunci_(r)]=true;ada[npsKunciBukti_(r)]=true;}});
   return r27.filter(function(r){return npsApprovedCount(r)>0&&!ada[npsKunci_(r)]&&!ada[npsKunciBukti_(r)];});
 }
-function npsRecs_(recs){return(recs||[]).concat(npsY27Tambahan_());}
+function teksUrut_(x,y){x=String(x||'');y=String(y||'');return x<y?-1:x>y?1:0;}
+function npsRecs_(recs){
+  return satuPerOutlet_((recs||[]).concat(npsY27Tambahan_()),function(r){return npsApprovedCount(r)?{bulan:String(r.nps.claimMonth||''),bukti:String(r.nps.evidence||'').trim()}:null;},
+    function(a,b){return waktu_(a.nps.submittedAt)-waktu_(b.nps.submittedAt);});
+}
 // Kunci FINAL bulan yang bisa memuat NPS kasus Jan27 hanya dari browser yang baru Sync Jan27 (data DAN respons), supaya NPS Jan27 tidak hilang diam-diam.
 function npsY27Siap_(){
   var d=Store.get(),t=Date.now(),batas=60*60*1000;
@@ -3564,7 +3571,7 @@ var AgentsConfig={
     // 3 Des: Fira agen baru (join 1 Des); dihitung dalam pembagi target/Rapor Des, inisial FE (putusan Muthia).
     {id:'a14',name:'Fira',email:'fira.endrika10117@majoo.com',initials:'FE',displayName:'Fira',role:'agent',status:'active',nip:'',joinDate:'',resignDate:''},
     // 26 Des: akun leader operasional (permintaan operator). Wajib ada supaya tidak terhapus dari allowlist saat roster lama disimpan.
-    {id:'a15',name:'CLM Operations',email:'clm.operations@majoo.id',initials:'CO',displayName:'CLM Operations',role:'leader',status:'active',nip:'',joinDate:'',resignDate:''}
+    {id:'a15',name:'Juned',email:'clm.operations@majoo.id',initials:'JN',displayName:'Tim Juned',role:'leader',status:'active',nip:'',joinDate:'',resignDate:''}
   ],
   // 19 Okt (insiden OTP): roster di localStorage per-browser TIDAK ikut migrasi domain 10 Sep. Browser leader dgn roster lama
   // (agen masih @majoo.id) yang menyimpan perubahan APA PUN menyinkron email lama ke allowlist server (guard server cuma
@@ -3573,13 +3580,21 @@ var AgentsConfig={
   // kalau belum ada di roster browser itu.
   EMAIL_FIX:{Erizka:'erizka.dewanty@majoo.com',Elly:'eliyawati.eli@majoo.com',Finne:'finne.fadhilla@majoo.com',Fauziyah:'fauziyah.nisa8086@majoo.com',
     Novianty:'novianty.novianty@majoo.com',Sarah:'sarah.elizabeth@majoo.com',Sunarti:'sunarti.sunarti@majoo.com',Shevtya:'shevtya.rahma@majoo.com',
-    Zharifah:'zharifah.bayti@majoo.com',Yulita:'yulita.putri9886@majoo.com',Fira:'fira.endrika10117@majoo.com','CLM Operations':'clm.operations@majoo.id'},
-  ENSURE:['Zharifah','Yulita','Fira','CLM Operations'],
+    Zharifah:'zharifah.bayti@majoo.com',Yulita:'yulita.putri9886@majoo.com',Fira:'fira.endrika10117@majoo.com',Juned:'clm.operations@majoo.id'},
+  ENSURE:['Zharifah','Yulita','Fira','Juned'],
   _migrate:function(d){
     var self=this,changed=false;
     d.forEach(function(a){
       var fix=self.EMAIL_FIX[a.name];
       if(fix&&a.role!=='leader'&&/@majoo\.id$/i.test(String(a.email||'').trim())){a.email=fix;changed=true;}
+    });
+    // 26 Des: nama bawaan "CLM Operations" diganti Juned. Bila entri Juned ber-email itu sudah ada, entri lama dibuang.
+    var surelJuned=self.EMAIL_FIX.Juned;
+    function samaSurel(a){return String(a.email||'').trim().toLowerCase()===surelJuned;}
+    d.filter(function(a){return a.name==='CLM Operations'&&samaSurel(a);}).forEach(function(a){
+      if(d.some(function(b){return b.name==='Juned'&&samaSurel(b);}))d.splice(d.indexOf(a),1);
+      else{a.name='Juned';a.displayName='Tim Juned';a.initials='JN';}
+      changed=true;
     });
     self.ENSURE.forEach(function(n){
       var has=d.some(function(a){return a.name===n||String(a.email||'').trim().toLowerCase()===String(self.EMAIL_FIX[n]).toLowerCase();});
@@ -5540,7 +5555,7 @@ function computeFunnelBreakdown(recsInScope,monthKey){
   var gcCount=periodRecs.filter(function(r){return!!gcFlagMap[r.phone];}).length;
   var resFunnel={total:total,blasted:blasted,renewal:renewal,tidakRenewal:tidakRenewal,followUp:followUp,
     belumDikategorikan:belumDikategorikan,nomorTidakValid:nomorTidakValid,kategoriLain:kategoriLain,gcCount:gcCount};
-  if(monthKey&&y27Blank_(monthKey))resFunnel.blank27=true; // F0-7B: penanda hanya pada jalur kosong
+  if(monthKey&&y27Blank_(monthKey)&&!total)resFunnel.blank27=true; // F0-7B: penanda hanya pada jalur kosong
   return resFunnel;
 }
 // MoM delta line, "vs cohort bulan lalu (status terkini)" -- BUKAN trend historis (lihat memory CLM-11 A1).
@@ -5616,7 +5631,7 @@ function computePerfTable_(period,recs,ctx){
     if(ctx.agentView&&!t.visibleToAgent)return false; // agen cuma lihat komponen yang di-set visible
     return t.scope==='personal'&&t.period===period&&(t.metricKey.indexOf('sku:')===0||t.metricKey.indexOf('bundle:')===0||t.metricKey.indexOf('combo:')===0);
   }).sort(targetSortCmp);
-  var cohortRecs=cohortRecs_(recs,period);
+  var cohortRecs=cohortRecs_(y27Src_(recs,period),period);
   var sum={ren:0,ups:0,mrr:0};
   var rows=AGENTS.map(function(ag){
     var ren=computeAgentMtdCompare('renewalsRaw',ag,period,null,null,null).cur;
@@ -5626,8 +5641,8 @@ function computePerfTable_(period,recs,ctx){
     try{mj=computeMyJourneyPersonal(ag,'month',{monthKey:period},claimYearOf_(period),terminMap,recsByOutlet);}catch(e){mj=null;}
     var aRecs=cohortRecs.filter(function(r){return r.assignedAgent===ag;});
     var conv=computeMovingConversion(convBaseFilter(aRecs,'Hot'),period);
-    var maps=recs.reduce(function(a,r){return a+upsellApprovedCountInMonth(r,'maps',ag,claimMonth);},0);
-    var apps=recs.reduce(function(a,r){return a+upsellApprovedCountInMonth(r,'playstore',ag,claimMonth);},0);
+    var maps=y27KlaimRecs_(recs,'maps',claimMonth).reduce(function(a,r){return a+upsellApprovedCountInMonth(r,'maps',ag,claimMonth);},0);
+    var apps=y27KlaimRecs_(recs,'playstore',claimMonth).reduce(function(a,r){return a+upsellApprovedCountInMonth(r,'playstore',ag,claimMonth);},0);
     var nps=npsRecs_(recs).reduce(function(a,r){return a+npsApprovedCountInMonth(r,ag,claimMonth);},0)+engNpsApprovedInMonth_(ag,claimMonth);
     var paid=computeRenewalPaidCxCount_(period,ag);
     var comps=compTargets.map(function(t){
@@ -5932,8 +5947,41 @@ function perfYYOfKey_(pk){return String(pk).slice(2,4);}
 function perfLiveCompareAllowed_(periodKey){return perfYYOfKey_(periodKey)===claimYY_(perfAbbrOfKey_(periodKey));}
 // F0-7B (putusan Ubay D1/D5): SATU pembantu filter kohor. Bulan 2026: ekspresi SAMA dengan sebelumnya (hasil identik). Periode 2027: [] (kohor 2027 belum dihitung di tampilan ini; jangan tampilkan kohor 2026).
 function cohortRecs_(recs,monthKey){
-  if(y27Blank_(monthKey))return[];
-  return recs.filter(function(r){return(r.cohortMonths||r.bulan||'').split(',').indexOf(monthKey)>=0;});
+  var tok=y27Blank_(monthKey)?monthKey+claimYY_(monthKey):monthKey; // 2027: kasus berkohor 'Jan27' dst.
+  return recs.filter(function(r){return(r.cohortMonths||r.bulan||'').split(',').indexOf(tok)>=0;});
+}
+// Kasus 2027 ditambahkan HANYA untuk periode 2027, dengan pemilik yang sama dengan daftar asalnya (pemilik kosong = semua).
+function y27Src_(recs,monthKey,pemilik){
+  if(!y27Blank_(monthKey)||!y27Visible_())return recs;
+  var p=y27Recs_(Store.get());
+  if(pemilik)p=p.filter(function(r){return r.assignedAgent===pemilik;});
+  return p.length?recs.concat(p):recs;
+}
+// Klaim Maps/Play Store kasus 2027, hanya untuk bulan klaim 2027 ke atas (klaim yang disetujui Des 2026 dihitung manual).
+// Anti-dobel sama seperti NPS: outlet yang sama pada bulan klaim yang sama, atau bukti yang sama, pada platform yang sama.
+function y27KlaimRecs_(recs,platform,monthStr,semua){
+  if(!(Number(String(monthStr||'').split(' ')[1])>=2027))return recs;
+  var p=y27Visible_()?y27Recs_(Store.get()).filter(function(r){var u=r.upsell&&r.upsell[platform];return!!u&&(u.status==='approved'||(!!semua&&u.claimMonth===monthStr));}):[];
+  // Satu outlet satu klaim (semua kasus, 2026 maupun 2027): approved dulu, lalu jumlah rating terbesar, lalu yang lebih dulu diajukan. Jumlah dalam satu klaim tidak diubah.
+  return satuPerOutlet_(p.length?recs.concat(p):recs,function(r){
+    var u=r.upsell&&r.upsell[platform];if(!u)return null;var m=String(u.claimMonth||'');
+    if(u.status!=='approved'&&!(semua&&m===monthStr))return null;
+    return{bulan:m,bukti:String(u.evidence||'').trim()};
+  },function(a,b){var u=a.upsell[platform],v=b.upsell[platform];return((v.status==='approved')-(u.status==='approved'))||((Number(v.count)||0)-(Number(u.count)||0))||(waktu_(u.submittedAt)-waktu_(v.submittedAt));});
+}
+function waktu_(x){var t=Date.parse(x||'');return isNaN(t)?9e15:t;}
+function urutBulan_(s){var p=String(s||'').split(' '),i=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'].indexOf(p[0]);return i<0||!Number(p[1])?0:Number(p[1])*12+i;}
+// Buang klaim dobel pada bulan klaim >= 2027: per outlet per bulan, dan per outlet per link bukti (termasuk bukti yang sudah terpakai di bulan klaim lama).
+function satuPerOutlet_(list,klaim,banding){
+  var ada={},kand=[];
+  list.forEach(function(r){var k=klaim(r);if(!k)return;var o=engNpsOutletKey_(r.outletId||r.id);
+    kand.push({r:r,u:urutBulan_(k.bulan),k:o+'|'+k.bulan,b:k.bukti?o+'|bukti|'+k.bukti:''});});
+  // Bulan klaim lebih awal diproses dulu, jadi yang sudah terhitung di bulan lalu tidak pernah dibatalkan oleh bulan sesudahnya.
+  kand.sort(function(x,y){return(x.u-y.u)||banding(x.r,y.r)||teksUrut_(x.r.id,y.r.id);});
+  var kalah=new Set();kand.forEach(function(x){
+    if(x.u>=2027*12){if(ada[x.k]||(x.b&&ada[x.b])){kalah.add(x.r);return;}ada[x.k]=true;}
+    if(x.b)ada[x.b]=true;});
+  return kalah.size?list.filter(function(r){return!kalah.has(r);}):list;
 }
 // Redaksi banner = konstanta; FINAL disetujui operator sebelum push. Tidak boleh mengklaim lebih dari yang terbukti: hanya angka berbasis kohor yang dikosongkan; sumber bulanan (Upsell/Financials) belum dibedakan per tahun (D4).
 var Y27_BLANK_BANNER_TEXT_='Bulan 2027: yang butuh data kasus belum tersedia (tampil — atau 0), yaitu konversi, funnel, respons, MRR, paket, dan target attach rate. Revenue, upsell, ARPU, invoice, dan klaim Maps/NPS tampil sesudah tersinkron. Tabel Rapor hanya terisi sebagian dan belum bisa dikunci.';
@@ -6344,8 +6392,8 @@ function renderOverview(){
   // apple-to-apple ke bulan lalu yang udah pasti penuh 1 hari. min 1 biar nggak 0/negatif di tgl 1.
   var dayOfMonthLocked=Math.max(1,dayOfMonth-1);
   var funnelHasCohortData=myRecs.some(function(r){return!!(r.cohortMonths||r.bulan);});
-  var funnelNow=computeFunnelBreakdown(myRecs,funnelHasCohortData?currentMonthKey:null);
-  var funnelPrev=funnelHasCohortData?computeFunnelBreakdown(myRecs,prevMonthKey):null;
+  var funnelNow=computeFunnelBreakdown(y27Src_(myRecs,currentMonthKey,isSup?null:me),funnelHasCohortData?currentMonthKey:null);
+  var funnelPrev=funnelHasCohortData?computeFunnelBreakdown(y27Src_(myRecs,prevMonthKey,isSup?null:me),prevMonthKey):null;
 
   var total=myRecs.length;
   var blasted=myRecs.filter(recordEverBlasted).length; // CLM-05 AC-H2 fix: dari blastLog (CLARA), bukan blastStatus provisional
@@ -6440,7 +6488,7 @@ function renderOverview(){
       // ngebandingin count all-time ke target bulanan nyesatin, dan jumlahnya beda-beda antar browser
       // tergantung breadth histori yang kebetulan ke-sync ke situ, BUKAN soal data beneran beda.
       // Maps/Apps (Review) di bawah SENGAJA TETAP all-time -- itu emang metrik kumulatif dari awal.
-      var aRecs=cohortRecs_(recs,currentMonthKey).filter(function(r){return r.assignedAgent===ag;});
+      var aRecs=cohortRecs_(y27Src_(recs,currentMonthKey),currentMonthKey).filter(function(r){return r.assignedAgent===ag;});
       var aTotal=aRecs.length;
       var aRenew=aRecs.filter(function(r){return respOutcome(r.response)==='renewal';}).length;
       var aTidak=aRecs.filter(function(r){return respOutcome(r.response)==='churn';}).length;
@@ -6455,8 +6503,8 @@ function renderOverview(){
       var convClr=mpct>=convTargetImp?'var(--grn)':(mpct>=convTarget?'var(--yel)':'var(--red)');
       // 25 Sep (request operator): di-scope ke bulan berjalan (CURRENT_CLAIM_MONTH_STR) -- SEBELUMNYA
       // all-time, mismatch sama REVIEW_TARGET_* yang udah period-scoped ke currentMonthKey.
-      var aMaps=recs.reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'maps',ag,CURRENT_CLAIM_MONTH_STR);},0);
-      var aApps=recs.reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'playstore',ag,CURRENT_CLAIM_MONTH_STR);},0);
+      var aMaps=y27KlaimRecs_(recs,'maps',CURRENT_CLAIM_MONTH_STR).reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'maps',ag,CURRENT_CLAIM_MONTH_STR);},0);
+      var aApps=y27KlaimRecs_(recs,'playstore',CURRENT_CLAIM_MONTH_STR).reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'playstore',ag,CURRENT_CLAIM_MONTH_STR);},0);
       var aNps=npsRecs_(recs).reduce(function(s,r){return s+npsApprovedCountInMonth(r,ag,CURRENT_CLAIM_MONTH_STR);},0)+engNpsApprovedInMonth_(ag,CURRENT_CLAIM_MONTH_STR); // + klaim Engagement (15 Okt)
       // 30 Sep: target per-agen computed (80% renewal paid - multioutlet, BEDA-BEDA tiap agen --
       // nggak bisa dibagi rata dari 1 angka team kayak Rating Maps/Apps).
@@ -6491,7 +6539,7 @@ function renderOverview(){
   // Konversi Renewal. Denom = Hot & User-Trx (keputusan operator). myRecs belum di-scope bulan
   // (funnel scope-nya di dalam), jadi scope di sini. Respons-based (pRenewal) tetep dipertahanin
   // sbg sub-line konteks (selisih moving vs respons = bayar/renew tapi belum di-tag agen).
-  var convMovRecs=cohortRecs_(myRecs,currentMonthKey);
+  var convMovRecs=cohortRecs_(y27Src_(myRecs,currentMonthKey,isSup?null:me),currentMonthKey);
   var convMov=computeMovingConversion(convBaseFilter(convMovRecs,'Hot'),currentMonthKey);
   // 30 Jul (brief operator/Ubay): "basis respons agen" + Detail list di card TIM ("Konversi Renewal"
   // & "Renewal Revenue") headline-nya udah month-scoped, tapi sub-line/Detail-nya masih pakai total/
@@ -6511,10 +6559,10 @@ function renderOverview(){
   // "belum approved" (claimedX-valX) IKUT di-scope biar konsisten -- kalau nggak, bandingannya nyesatin
   // (all-time claimed vs bulanan approved).
   var allRecs=d.records;
-  var valMaps=allRecs.reduce(function(sum,r){return sum+upsellApprovedCountInMonth(r,'maps',null,CURRENT_CLAIM_MONTH_STR);},0);
-  var valApps=allRecs.reduce(function(sum,r){return sum+upsellApprovedCountInMonth(r,'playstore',null,CURRENT_CLAIM_MONTH_STR);},0);
-  var claimedMaps=allRecs.reduce(function(sum,r){var line=r.upsell&&r.upsell.maps;return sum+((line&&line.claimMonth===CURRENT_CLAIM_MONTH_STR)?(line.count||0):0);},0);
-  var claimedApps=allRecs.reduce(function(sum,r){var line=r.upsell&&r.upsell.playstore;return sum+((line&&line.claimMonth===CURRENT_CLAIM_MONTH_STR)?(line.count||0):0);},0);
+  var valMaps=y27KlaimRecs_(allRecs,'maps',CURRENT_CLAIM_MONTH_STR).reduce(function(sum,r){return sum+upsellApprovedCountInMonth(r,'maps',null,CURRENT_CLAIM_MONTH_STR);},0);
+  var valApps=y27KlaimRecs_(allRecs,'playstore',CURRENT_CLAIM_MONTH_STR).reduce(function(sum,r){return sum+upsellApprovedCountInMonth(r,'playstore',null,CURRENT_CLAIM_MONTH_STR);},0);
+  var claimedMaps=y27KlaimRecs_(allRecs,'maps',CURRENT_CLAIM_MONTH_STR,true).reduce(function(sum,r){var line=r.upsell&&r.upsell.maps;return sum+((line&&line.claimMonth===CURRENT_CLAIM_MONTH_STR)?(line.count||0):0);},0);
+  var claimedApps=y27KlaimRecs_(allRecs,'playstore',CURRENT_CLAIM_MONTH_STR,true).reduce(function(sum,r){var line=r.upsell&&r.upsell.playstore;return sum+((line&&line.claimMonth===CURRENT_CLAIM_MONTH_STR)?(line.count||0):0);},0);
   var npsAchTeam=npsRecs_(allRecs).reduce(function(sum,r){return sum+npsApprovedCountInMonth(r,null,CURRENT_CLAIM_MONTH_STR);},0)+engNpsApprovedInMonth_(null,CURRENT_CLAIM_MONTH_STR); // + klaim Engagement (15 Okt)
 
   // ── Renewal Revenue (Team) bulan berjalan — LIVE dari FinancialsStore, bukan hardcode.
@@ -6587,13 +6635,13 @@ function renderOverview(){
   // biar angka KONSISTEN 1:1 sama yg keliatan pas leader klik masuk), + renewal PAID bulan berjalan.
   var backlogSection='';
   if(isSup){
-    var rnAll=ratingNpsAllRows();
+    var rnAll=ratingNpsAllRows(true);
     var rnRating=rnAll.filter(function(x){return x.type==='rating';});
     var rnNps=ratingNpsAllRows(true).filter(function(x){return x.type==='nps';});
     function rnCnt_(arr,st){return arr.filter(function(x){return x.status===st;}).length;}
     var ratingSub=rnRating.length,ratingAppr=rnCnt_(rnRating,'Approved'),ratingRej=rnCnt_(rnRating,'Rejected');
     var npsSub=rnNps.length,npsAppr=rnCnt_(rnNps,'Approved'),npsRej=rnCnt_(rnNps,'Rejected');
-    var renewalPaidMonth=computeFunnelBreakdown(allRecs,currentMonthKey).renewal;
+    var renewalPaidMonth=computeFunnelBreakdown(y27Src_(allRecs,currentMonthKey),currentMonthKey).renewal;
     backlogSection='<div class="ov-section"><div class="ov-section-title">📋 Ringkasan Rating & NPS</div>'
       +'<div class="card" style="padding:12px 16px;font-size:12px;line-height:2">'
       +'<div>⭐ Rating: <strong>'+ratingSub+'</strong> submission → <strong style="color:var(--grn)">'+ratingAppr+'</strong> approved → <strong style="color:var(--red)">'+ratingRej+'</strong> reject</div>'
@@ -6616,13 +6664,13 @@ function renderOverview(){
     // 15 Okt (QA operator): kartu agen HARUS sama dgn tampilan leader (Ringkasan per Agen / MTD per-Agen) --
     // dulu: Maps/Apps ALL-TIME (130/25), upsell+renewal berbasis outlet yg ditugaskan (bukan creator billing),
     // konversi = renewal/total SEMUA record (705/1445). Sekarang pakai fungsi yg sama persis dgn leader.
-    var myMaps=allRecs.reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'maps',me,CURRENT_CLAIM_MONTH_STR);},0);
-    var myApps=allRecs.reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'playstore',me,CURRENT_CLAIM_MONTH_STR);},0);
+    var myMaps=y27KlaimRecs_(allRecs,'maps',CURRENT_CLAIM_MONTH_STR).reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'maps',me,CURRENT_CLAIM_MONTH_STR);},0);
+    var myApps=y27KlaimRecs_(allRecs,'playstore',CURRENT_CLAIM_MONTH_STR).reduce(function(s,r){return s+upsellApprovedCountInMonth(r,'playstore',me,CURRENT_CLAIM_MONTH_STR);},0);
     var _myAr=computePersonalAttachRate(currentMonthKey,me); // = kolom Attach Rate di MTD per-Agen (42/58)
     var myUpsellFin={synced:_myAr.synced,count:_myAr.dealCount,attachPct:_myAr.pct,denom:_myAr.denom};
     var _myRenBill=computePersonalBillingCount('renewal_count',currentMonthKey,me); // deal renewal billing bulan ini
     var _myRenLive=computeAgentMtdCompare('renewalsRaw',me,currentMonthKey,null,null,null).cur; // = "Live Revenue" MTD per-Agen
-    var myCohortRecs=cohortRecs_(myRecs,currentMonthKey);
+    var myCohortRecs=cohortRecs_(y27Src_(myRecs,currentMonthKey,me),currentMonthKey);
     var myConv=computeMovingConversion(convBaseFilter(myCohortRecs,'Hot'),currentMonthKey); // = konversi per agen leader (135/272)
     // 18 Jul (operator): revenue PERSONAL (Rp) — renewal (join FinancialsStore, scope myRecs) + upsell
     // (UpsellTeamStore, filter creatorName=me). Ditampilin nominal PENUH (fmtRpFull). Dulu agen cuma
@@ -7417,7 +7465,7 @@ function renderOverview(){
     +'<div style="font-size:18px;font-weight:700;color:var(--tx)">'+fmtRp(renewalAch)+'</div>'
     +'<div style="margin-top:6px">'+render2TierBars(renewalAch,'Rp',RENEWAL_TARGET,RENEWAL_TARGET_IMP)+'</div>'
     +'<div style="font-size:10px;color:var(--tx2);margin-top:5px">📈 Proyeksi closing (run-rate): <strong>'+fmtRp(runRateProjection(renewalAch))+'</strong></div>'
-    +'<div style="font-size:10px;color:var(--tx2);margin-top:2px">'+(y27Blank_(currentMonthKey)?'—':renewalMov)+' outlet renewal ('+currentMonthKey+')</div>'
+    +'<div style="font-size:10px;color:var(--tx2);margin-top:2px">'+(y27Blank_(currentMonthKey)&&!totalMov?'—':renewalMov)+' outlet renewal ('+currentMonthKey+')</div>'
     +'<div onclick="var n=this.nextElementSibling;n.style.display=n.style.display===\'none\'?\'\':\'none\'" style="cursor:pointer;font-size:11px;color:var(--pri);margin-top:6px;user-select:none">▸ Detail Renewal</div>'
     +'<div style="display:none;margin-top:4px">'+buildDetailList('renewal','grn',catDetailMapMov)+'</div>'
     +'</div>'
@@ -7446,7 +7494,7 @@ function renderOverview(){
     +'<div style="font-size:11px;color:var(--tx2);margin-top:5px">'+(convMov.blank27?'data 2027 belum tersedia':convMov.moving+' gerak dari '+convMov.total+' Hot (expiry pindah)')+'</div>'
     // CLM-12: respons-based dipertahanin sbg sub-line konteks (keputusan operator: simpan dua-duanya).
     // Selisih moving vs respons = akun yg renew/bayar tapi respons belum di-tag agen.
-    +'<div style="font-size:11px;color:var(--tx3);margin-top:3px;padding-top:3px;border-top:1px solid var(--bdr)">basis respons agen ('+currentMonthKey+'): '+(y27Blank_(currentMonthKey)?'<strong>—</strong>':'<strong>'+pRenewalMov+'%</strong> ('+renewalMov+'/'+totalMov+' outlet)')+'</div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-top:3px;padding-top:3px;border-top:1px solid var(--bdr)">basis respons agen ('+currentMonthKey+'): '+(y27Blank_(currentMonthKey)&&!totalMov?'<strong>—</strong>':'<strong>'+pRenewalMov+'%</strong> ('+renewalMov+'/'+totalMov+' outlet)')+'</div>'
     +'<div onclick="var n=this.nextElementSibling;n.style.display=n.style.display===\'none\'?\'\':\'none\'" style="cursor:pointer;font-size:11px;color:var(--pri);margin-top:6px;user-select:none">▸ Detail Tidak Renewal</div>'
     +'<div style="display:none;margin-top:4px">'+buildDetailList('churn','red',catDetailMapMov)+'</div>'
     +'</div>'
@@ -7498,15 +7546,16 @@ function renderOverview(){
       });
       engNpsApprovedList_().forEach(function(m){npsApprByMonth[m.month]=(npsApprByMonth[m.month]||0)+1;});
       var monthRows=monthsSorted.map(function(m){
-        var mRecs=cohortRecs_(recs,m);
+        var mRecs=cohortRecs_(y27Src_(recs,m),m);
         var mTotal=mRecs.length;
         var mRenew=mRecs.filter(function(r){return respOutcome(r.response)==='renewal';}).length;
         var mTidak=mRecs.filter(function(r){return respOutcome(r.response)==='churn';}).length;
         var mFu=mRecs.filter(function(r){return respOutcome(r.response)==='followup';}).length;
         var mBelum=mRecs.filter(function(r){return!(r.response&&r.response.category);}).length;
         var claimMonthStr=claimStr_(m); // "September 2026" -- tahun hardcode 2026, konsisten sama 'm+" 26"' di baris lain tabel ini
-        var mRating=ratingApprByMonth[claimMonthStr]||0;
-        var mNps=npsApprByMonth[claimMonthStr]||0;
+        var th27=Number(claimMonthStr.split(' ')[1])>=2027;
+        var mRating=th27?UPSELL_PLATFORMS.reduce(function(a,p){return a+y27KlaimRecs_(recs,p.key,claimMonthStr).filter(function(r){var u=r.upsell&&r.upsell[p.key];return!!(u&&u.evidence&&u.status==='approved'&&u.claimMonth===claimMonthStr);}).length;},0):(ratingApprByMonth[claimMonthStr]||0);
+        var mNps=th27?npsRecs_(recs).reduce(function(a,r){return a+npsApprovedCountInMonth(r,null,claimMonthStr);},0)+engNpsApprovedInMonth_(null,claimMonthStr):(npsApprByMonth[claimMonthStr]||0);
         return'<tr><td style="font-weight:600">'+m+' '+claimYY_(m)+'</td><td>'+mTotal+'</td>'
           +'<td><span class="badge badge-grn">'+mRenew+'</span></td>'
           +'<td><span class="badge badge-red">'+mTidak+'</span></td>'
@@ -7572,7 +7621,7 @@ function renderOverview(){
     +targetsSection
     +perfSection
     +'<div class="ov-section"><div class="ov-section-title">📊 Ringkasan '+(isSup?'Semua Agen':'Saya — '+me)
-    +(funnelHasCohortData&&!y27Blank_(currentMonthKey)?' — Cohort '+currentMonthKey+' '+claimYY_(currentMonthKey)+'':'')+'</div>'
+    +(funnelHasCohortData&&!funnelNow.blank27?' — Cohort '+currentMonthKey+' '+claimYY_(currentMonthKey)+'':'')+'</div>'
     +'<div class="grid-funnel">'
     +funnelCardHtml('Total Leads',null,'var(--pri)',funnelNow,funnelPrev,'total',prevMonthKey)
     +funnelCardHtml('Sudah Diblast ('+funnelPct(funnelNow.blasted)+'%) ⚠',null,'var(--grn)',funnelNow,funnelPrev,'blasted',prevMonthKey)
@@ -8063,6 +8112,9 @@ function wsPeriodeKey_(r){var m=wsHistMonth(r);return m&&isY27Rec_(r)?m+'27':m;}
 function wsPeriodeUrut_(k){return(k.length>3?12:0)+MONTH_KEYS.indexOf(k.slice(0,3));}
 function wsPeriodeLabel_(k){return k.slice(0,3)+' '+(k.length>3?'27':'26');}
 function wsFilteredRecs(d,me,isSup){
+  return wsJenisSaring_(wsFilteredDasar_(d,me,isSup));
+}
+function wsFilteredDasar_(d,me,isSup){
   var pool=wsBasePool(d,me,isSup);
   if(wsPayment.length){
     pool=pool.filter(function(r){
@@ -8108,7 +8160,7 @@ function wsRows(d,me,isSup){
   var recs=wsFilteredRecs(d,me,isSup);
   // Simpan di var modul (sama pola kayak masterCountText) -- dipake renderWorksheet buat isi
   // #ws-count di render PERTAMA, sebelum span-nya sendiri ada di DOM.
-  wsCountText='Menampilkan '+recs.length+' dari '+wsBasePool(d,me,isSup).length+' data';
+  wsCountText='Menampilkan '+recs.length+' dari '+wsBasePool(d,me,isSup).length+' data'+wsJenisKet_();
   var cnt=document.getElementById('ws-count');
   if(cnt)cnt.textContent=wsCountText;
   if(!recs.length)return'<tr><td colspan="15" class="empty">Tidak ada data</td></tr>';
@@ -8237,6 +8289,7 @@ function renderWorksheet(){
     +terminFilterHtml
     +hwczFilterHtml
     +renderMultiSelect('wsRespFilter','Status Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),wsRespFilter)
+    +wsJenisHtml_()
     +expRangeHtml
     // 18 Jul (Ubay approve): tombol Sync Upsell buat agen. Klaim upsell dulu cuma auto-sync ON-LOAD
     // (nggak ada poll interval -- keputusan kuota/GATE 3), jadi agen mesti reload buat lihat hasil
@@ -9458,6 +9511,29 @@ function refreshBlastBody(){
   if(prev)prev.disabled=blastPage<=0;
   if(next)next.disabled=blastPage>=sl.totalPages-1;
 }
+var tplCari_='';
+function tplCocok_(t,q){
+  q=String(q||'').trim().toLowerCase();
+  return !q||(String(t&&t.name||'')+'\n'+String(t&&t.messageBody||'')).toLowerCase().indexOf(q)>=0;
+}
+function tplSaring_(){
+  var peta={},semua=Templates.getAll(),tampil=0;
+  semua.forEach(function(t){peta[t.id]=t;});
+  var baris=document.querySelectorAll('#tab-content tr.tpl-row');
+  for(var i=0;i<baris.length;i++){
+    var ok=tplCocok_(peta[baris[i].getAttribute('data-tplid')],tplCari_);
+    baris[i].style.display=ok?'':'none';if(ok)tampil++;
+  }
+  var h=document.getElementById('tpl-cari-hitung'),k=document.getElementById('tpl-kosong');
+  if(h)h.textContent=String(tplCari_).trim()?tampil+' dari '+baris.length:baris.length+' template';
+  if(k)k.style.display=(baris.length&&!tampil)?'':'none';
+}
+function tplPasangCari_(){
+  var el=document.getElementById('tpl-cari');
+  if(!el)return;
+  el.addEventListener('input',function(){tplCari_=el.value;tplSaring_();});
+  tplSaring_();
+}
 function renderBlast(){
   var isSup=Auth.isSuperior();
   var rows=blastFilteredRows();
@@ -9467,12 +9543,12 @@ function renderBlast(){
   var tplRows=tpls.map(function(t){
     // CLM-12: badge visible-to-agen, klik = toggle langsung (nggak usah buka modal).
     var vis=t.visibleToAgent===true;
-    return'<tr class="ctbl">'
-      +'<td style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+t.name+'</td>'
+    return'<tr class="ctbl tpl-row" data-tplid="'+t.id+'">'
+      +'<td style="width:100%;min-width:90px"><div title="'+String(t.name||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;line-height:1.3">'+t.name+'</div></td>'
       +'<td>'+t.language+'</td>'
       +'<td>'+(t.variableMap?t.variableMap.length:0)+'</td>'
       +'<td><button class="action-btn" data-act="tpl-vis" data-id="'+t.id+'" title="'+(vis?'Tampil ke agen — klik buat sembunyiin':'Leader-only — klik buat tampilin ke agen')+'" style="background:'+(vis?'var(--grnl)':'transparent')+'">'+(vis?'👁️':'🔒')+'</button></td>'
-      +'<td><div class="row-tools">'
+      +'<td><div class="row-tools" style="flex-wrap:nowrap">'
       +'<button class="action-btn ab-edit" data-act="edit-tpl" data-id="'+t.id+'">✏</button>'
       +'<button class="action-btn ab-view" data-act="dup-tpl" data-id="'+t.id+'" title="Duplikat template — salinan baru (leader-only), tinggal ganti nama/isinya">⎘</button>'
       +'<button class="action-btn ab-wl" data-act="del-tpl" data-id="'+t.id+'">✕</button>'
@@ -9499,9 +9575,13 @@ function renderBlast(){
     +(isSup?(
       '<div class="cfg-panel">'
       +'<div class="cfg-title">📋 Template WABA</div>'
-      +'<div class="tbl-wrap" style="margin-bottom:8px"><table class="ctbl">'
+      +'<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">'
+      +'<input class="fsearch" type="search" id="tpl-cari" placeholder="🔍 Cari nama atau isi template..." value="'+String(tplCari_).replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'" style="flex:1;min-width:0">'
+      +'<span id="tpl-cari-hitung" style="font-size:11px;color:var(--tx3);white-space:nowrap"></span>'
+      +'</div>'
+      +'<div class="tbl-wrap" style="margin-bottom:8px;max-height:320px;overflow:auto"><table class="ctbl tpl-tbl" style="width:100%">'
       +'<thead><tr><th>Nama</th><th>Bhs</th><th>Var</th><th>Agen</th><th></th></tr></thead>'
-      +'<tbody>'+(tplRows||'<tr><td colspan="5" class="empty">—</td></tr>')+'</tbody>'
+      +'<tbody>'+(tplRows||'<tr><td colspan="5" class="empty">—</td></tr>')+'<tr id="tpl-kosong" style="display:none"><td colspan="5" class="empty">Tidak ada template yang cocok</td></tr></tbody>'
       +'</table></div>'
       +'<button class="btn btn-pri" id="add-tpl-btn" style="font-size:12px;padding:5px 10px">+ Tambah Template</button>'
       +'</div>'
@@ -9581,7 +9661,7 @@ function renderBlast(){
     +'<div class="frow" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">'
     +'<div style="display:flex;flex-direction:column;gap:4px">'
     +'<input type="text" id="blast-test-phone" placeholder="📞 Nomor test: 628xxx (boleh banyak, pisah koma)" style="padding:7px 10px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur2);color:var(--tx);width:280px;outline:none">'
-    +'<div style="font-size:10px;color:var(--tx3)">Boleh 0/1/banyak nomor (pisah koma/spasi). Masuk ke SETIAP file sebagai baris awal.</div>'
+    +'<div style="font-size:10px;color:var(--tx3)">Boleh 0/1/banyak nomor (pisah koma/spasi). Masuk ke file PERTAMA saja, sebagai baris awal.</div>'
     +'</div>'
     +'<button class="btn btn-sec" id="preview-test-btn" style="font-size:12px">Preview Test</button>'
     +'<button class="btn btn-sec" id="test-only-csv-btn" style="font-size:12px">CSV Test Only</button>'
@@ -9646,6 +9726,7 @@ function renderBlast(){
     +'</table></div></div>'
     +'<div style="margin-top:8px;font-size:11px;color:var(--tx3)">🚫 Dummy &nbsp;⚠ GC &nbsp;Baris oranye=Dummy &nbsp;Baris merah=GC &nbsp;🎯 Cadence = checkpoint jatuh hari ini (H-3/H+2/H+8 relatif Expired Date) &nbsp;💡 Status Lunas disinkronisasi dari database'
     +'<br>✓ Terkirim / ✗ Gagal = bukti kirim aktual dari BROADCASTLOG CLARA (klik 📥 Sync Blast Log di tab Master utk update). 🎯 Tarik Hari Ini otomatis melewati case yang checkpoint-nya udah confirmed terkirim.</div>';
+  tplPasangCari_();
 }
 
 // ── TAB: KONFIGURASI AKUN (CLM-11 A3) ───────────────────────────────────────
@@ -11834,7 +11915,7 @@ var CEK27_SARING_=[['belum','Belum selesai',function(x){return x.h.status==='bel
   ['invalid','Hanya nomor tidak valid',function(x){return cek27Jenis_(x.h)==='invalid';}]];
 function cek27Persen_(n,total){return total?Math.floor(n*100/total):0;}
 function cek27Meter_(p,lebar){return'<span style="display:inline-block;width:'+lebar+';height:8px;background:var(--pril);border-radius:6px;overflow:hidden;vertical-align:middle"><span style="display:block;height:100%;width:'+p+'%;background:var(--grn)"></span></span>';}
-function cek27Segarkan_(){_cek27Data=null;if(currentTab==='ceknomor')renderCekNomor();}
+function cek27Segarkan_(){_cek27Data=null;_wsJenis.bulan={};if(currentTab==='ceknomor')renderCekNomor();}
 // Potensi = kolom HWCZ kasus. 'hw' = Hot atau Warm, '-' = tanpa potensi.
 var CEK27_POTENSI_=[['','Semua potensi'],['hw','Hot & Warm'],['Hot','Hot'],['Warm','Warm'],['Cold','Cold'],['Zombie','Zombie'],['-','Tanpa potensi']];
 function cek27PotensiCocok_(x,p){
@@ -11852,13 +11933,13 @@ function cek27Cocok_(x,q,nota){
   if(!/^[\d\s+().-]+$/.test(t))return false;
   var d=t.replace(/\D/g,'');if(d.length<4)return false;
   if(id.indexOf(d)>=0)return true;
-  if(d.charAt(0)==='0')d='62'+d.slice(1);
+  var awal=d.charAt(0)==='0'?'62'+d.slice(1):''; // 0 di depan = 62, hanya sebagai awalan nomor
   if(!x._nomor){
     var daftar=nomorKasus_(x.r,x.r.response||{}).map(function(n){return n.nomor;});
     (nota[x.r.outletId]||[]).forEach(function(b){[b.nomor,b.alternatif,b.baru].forEach(function(p){if(p)daftar.push(normPhone(p));});});
     x._nomor=daftar;
   }
-  return x._nomor.some(function(n){return String(n).indexOf(d)>=0;});
+  return x._nomor.some(function(n){n=String(n);return n.indexOf(d)>=0||(!!awal&&n.indexOf(awal)===0);});
 }
 function renderCekNomor(){
   var lamaCari=document.activeElement&&document.activeElement.id==='cek27-kata'?document.activeElement:null;
@@ -11996,6 +12077,53 @@ function lihatNomorStop_(){
   }).catch(function(){
     if(masih())info.textContent='⚠ Tanda Stop gagal diperiksa. Jangan anggap nomor di atas bebas dihubungi.';
   });
+}
+
+// ── My Worksheet: saringan "Hanya nomor internal / tidak valid" (definisi sama dengan tab Cek Nomor, cek27Jenis_). ──
+// Hanya kasus 2027 (catatan cek nomor 2026 ada di sheet, tidak di dashboard). Catatan dimuat per bulan saat saringan dipilih.
+var wsJenis='',_wsJenis={kunci:'',bulan:{}};
+function wsJenisCache_(){
+  var k=Auth.getActive()+'|'+(Auth.isSuperior()?1:0);
+  if(_wsJenis.kunci!==k)_wsJenis={kunci:k,bulan:{}};
+  return _wsJenis;
+}
+function wsJenisMuat_(bulan){
+  var c=wsJenisCache_(),d=c.bulan[bulan];
+  if(d&&(d.proses||d.gagal||Date.now()-d.at<300000))return;
+  d=c.bulan[bulan]={proses:true,peta:d&&d.peta,at:0};
+  nomorPanggil_({action:'nomorDaftar',bulan:bulan}).then(function(j){
+    if(!Array.isArray(j.baris))throw new Error('server nomor belum diperbarui');
+    var peta={};j.baris.forEach(function(b){(peta[b.outletId]=peta[b.outletId]||[]).push(b);});
+    d.peta=peta;d.at=Date.now();d.proses=false;
+  }).catch(function(e){d.gagal=String((e&&e.message)||'gagal');d.proses=false;}).then(function(){
+    if(wsJenisCache_()===c&&wsJenis&&currentTab==='worksheet')refreshWsBody();
+  });
+}
+function wsJenisSaring_(pool){
+  if(!wsJenis)return pool;
+  var c=wsJenisCache_(),pool27=pool.filter(function(r){return!!cek27Label_(nomorBulanKunci_(r));}),butuh={};
+  pool27.forEach(function(r){butuh[r.bulan]=1;});
+  Object.keys(butuh).forEach(wsJenisMuat_);
+  return pool27.filter(function(r){
+    var d=c.bulan[r.bulan];
+    if(!d||!d.peta)return false;
+    return cek27Jenis_(cek27Hitung_(nomorKasus_(r,r.response||{}),d.peta[r.outletId]||[],cek27Label_(r.bulan),r.paymentStatus==='paid'))===wsJenis;
+  });
+}
+function wsJenisKet_(){
+  if(!wsJenis)return'';
+  var c=wsJenisCache_(),proses=false,gagal=false;
+  Object.keys(c.bulan).forEach(function(b){proses=proses||!!c.bulan[b].proses;gagal=gagal||!!c.bulan[b].gagal;});
+  return' · saringan nomor: kasus 2027 saja'+(proses?' · memuat catatan nomor...':'')+(gagal?' · ⚠ catatan nomor gagal dimuat, daftar tidak lengkap (pilih ulang saringan)':'');
+}
+function wsJenisPilih_(v){
+  wsJenis=v;
+  var c=wsJenisCache_();Object.keys(c.bulan).forEach(function(b){if(c.bulan[b].gagal)delete c.bulan[b];});
+  refreshWsBody();
+}
+function wsJenisHtml_(){
+  return'<select id="ws-jenis" onchange="wsJenisPilih_(this.value)" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
+    +[['','Jenis nomor: semua'],['internal','Hanya nomor internal'],['invalid','Hanya nomor tidak valid']].map(function(o){return'<option value="'+o[0]+'"'+(o[0]===wsJenis?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select>';
 }
 
 function openDetail(id){
@@ -12803,6 +12931,35 @@ function saveTpl(){
 }
 
 // ── CSV BLAST MODAL ────────────────────────────────────────────────────────
+// isi[i] milik rows[i]. Hasil: [putaran1, putaran2, ...]; dalam satu putaran setiap nomor muncul paling banyak sekali.
+function csvPutaran_(rows,isi){
+  var ke=Object.create(null),out=[];
+  rows.forEach(function(row,i){
+    var k=normPhone(row.phone)||('?'+i),n=ke[k]||0;
+    ke[k]=n+1;
+    (out[n]=out[n]||[]).push(isi[i]);
+  });
+  return out;
+}
+// Daftar berkas: {akhiran, baris}. perFile 0 = tanpa batas. Satu putaran = akhiran lama (_b1.. bila lebih dari satu).
+// sisip = jumlah baris test; hanya berkas pertama yang memuatnya, jadi hanya berkas pertama yang jatahnya dikurangi.
+function csvBagiBerkas_(putaran,perFile,sisip){
+  var out=[];
+  var awal=perFile?Math.max(1,perFile-(sisip||0)):0;
+  putaran.forEach(function(arr,p){
+    var potong=[];
+    if(!perFile)potong.push(arr);
+    else for(var i=0;i<arr.length;){
+      var muat=(p===0&&i===0)?awal:perFile;
+      potong.push(arr.slice(i,i+muat));i+=muat;
+    }
+    potong.forEach(function(baris,i){
+      var akh=(putaran.length>1?('_p'+(p+1)):'')+(potong.length>1?('_b'+(i+1)):'');
+      out.push({akhiran:akh,baris:baris});
+    });
+  });
+  return out;
+}
 function openCsvModal(){
   var _nomorSeq=++_nomorCsvSeq; // Tahap 2: unduhan jendela lama dibatalkan
   var tplSel=document.getElementById('blast-tpl-sel');
@@ -12908,10 +13065,11 @@ function openCsvModal(){
   // estimasi jumlah file live (pas per-file diubah)
   function updateSplitInfo(){
     var pf=parseInt((document.getElementById('csv-perfile')||{}).value)||50;
-    var realPer=Math.max(1,pf-_testCount);
-    var nFile=Math.max(filteredRows.length?Math.ceil(filteredRows.length/realPer):0,(_testCount&&!filteredRows.length)?1:0);
+    var put=csvPutaran_(filteredRows,filteredRows);
+    var nFile=Math.max(csvBagiBerkas_(put,pf,_testCount).length,(_testCount&&!filteredRows.length)?1:0);
     var el=document.getElementById('csv-split-info');
-    if(el)el.textContent='→ '+nFile+' file · '+realPer+' nomor + '+_testCount+' test / file';
+    if(el)el.textContent='→ '+nFile+' file · maks '+pf+' baris / file'+(_testCount?' · '+_testCount+' test hanya di file pertama':'')
+      +(put.length>1?' · ada nomor yang sama di beberapa outlet: dipecah jadi '+put.length+' putaran (_p1.._p'+put.length+')':'');
   }
   updateSplitInfo();
   var _pf=document.getElementById('csv-perfile');if(_pf)_pf.addEventListener('input',updateSplitInfo);
@@ -12933,6 +13091,8 @@ function openCsvModal(){
     var info=document.getElementById('csv-fmt-info');
     if(info)info.textContent=(f==='lama')?'→ file per '+(parseInt((perFileBox||{}).value)||50)+' nomor'
       :(f==='baru')?'→ 1 file, tanpa split':'→ file Lama (split) + 1 file Baru';
+    var nPut=csvPutaran_(filteredRows,filteredRows).length;
+    if(info&&nPut>1&&f!=='lama')info.textContent=(f==='baru')?'→ '+nPut+' file (satu per putaran; nomor yang sama terpisah)':'→ file Lama (split) + '+nPut+' file Baru';
     var desc=document.getElementById('csv-fmt-desc');
     var lamaTxt='<strong>Lama:</strong> name, e-mail, phone_number, 1, 2, … (angka = urutan variabel template)';
     var baruTxt='<strong>Baru:</strong> phone_number, '+hdrNew+' (1 file, tanpa split; kolom B selalu nama_outlet)';
@@ -13051,7 +13211,7 @@ function openCsvModal(){
       return [cleanCsvField(rec.outletName),cleanCsvField(rec.email||''),cleanCsvField(row.phone)].concat(vars).join(',');
     });
 
-    // auto-split: tiap file = maks (perFile) baris, DIKURANGI slot test (test masuk tiap file).
+    // auto-split: tiap file = maks (perFile) baris; test hanya di file pertama tiap format (jatahnya dikurangi).
     // 12 Nov: format dipilih di modal (lama/baru/keduanya). Semua file dikumpulin dulu di `files`, baru
     // di-download berurutan -- toast + catat batch tetap SEKALI (fileCount = jumlah file yg beneran didownload).
     var fmt=getCsvFmt();
@@ -13060,12 +13220,11 @@ function openCsvModal(){
     if(fmt==='lama'||fmt==='keduanya'){
       var perFile=parseInt((document.getElementById('csv-perfile')||{}).value)||50;
       if(perFile<1)perFile=50;
-      var realPerFile=Math.max(1,perFile-testPhones.length);
-      var totalFilesLama=realRows.length?Math.ceil(realRows.length/realPerFile):(testPhones.length?1:0);
-      for(var fi=0;fi<totalFilesLama;fi++){
-        var chunk=realRows.slice(fi*realPerFile,(fi+1)*realPerFile);
-        files.push({name:'waba_'+tpl.name+'_'+dateStr+(totalFilesLama>1?('_b'+(fi+1)):'')+'.csv',content:[headerLine].concat(testRows).concat(chunk).join('\n')});
-      }
+      var bagian=csvBagiBerkas_(csvPutaran_(filteredRows,realRows),perFile,testPhones.length);
+      if(!bagian.length&&testPhones.length)bagian=[{akhiran:'',baris:[]}];
+      bagian.forEach(function(bg,urut){
+        files.push({name:'waba_'+tpl.name+'_'+dateStr+bg.akhiran+'.csv',content:[headerLine].concat(urut?[]:testRows).concat(bg.baris).join('\n')});
+      });
     }
     if(fmt==='baru'||fmt==='keduanya'){
       // FORMAT BARU: phone_number WAJIB kolom A; B-dst = 1 kolom per variabel template (header = csvNewHeaders).
@@ -13097,7 +13256,11 @@ function openCsvModal(){
         return [cleanCsvField(row.phone)].concat(vars).join(',');
       });
       if(realRowsNew.length||testRowsNew.length){
-        files.push({name:'waba_'+tpl.name+'_'+dateStr+'_baru.csv',content:[hdrNew].concat(testRowsNew).concat(realRowsNew).join('\n')});
+        var bagianBaru=csvBagiBerkas_(csvPutaran_(filteredRows,realRowsNew),0);
+        if(!bagianBaru.length)bagianBaru=[{akhiran:'',baris:[]}];
+        bagianBaru.forEach(function(bg,urut){
+          files.push({name:'waba_'+tpl.name+'_'+dateStr+'_baru'+bg.akhiran+'.csv',content:[hdrNew].concat(urut?[]:testRowsNew).concat(bg.baris).join('\n')});
+        });
       }
     }
     var totalFiles=files.length;
@@ -13106,7 +13269,7 @@ function openCsvModal(){
     // download berurutan (delay kecil biar browser nggak blok multi-download; 1x konfirmasi "izinkan banyak unduhan" wajar).
     function dlNext(){
       if(fileIdx>=totalFiles){
-        toast(totalFiles+' file didownload ('+(fmt==='lama'?'format Lama':fmt==='baru'?'format Baru':'Lama + Baru')+') · '+realRows.length+' nomor'+(testPhones.length?' + '+testPhones.length+' test/file':''),5000);
+        toast(totalFiles+' file didownload ('+(fmt==='lama'?'format Lama':fmt==='baru'?'format Baru':'Lama + Baru')+') · '+realRows.length+' nomor'+(testPhones.length?' + '+testPhones.length+' test (file pertama)':'')+(csvPutaran_(filteredRows,filteredRows).length>1?' · kirim _p1 dulu, lalu _p2, dst.':''),8000);
         // CLM-13 v56: catat batch (metadata) ke GAS -- pengganti tab sheet, kelacak lintas-leader.
         // Cuma leader (endpoint tolak agen). Label default editable nanti di panel batch.
         if(Auth.isSuperior()&&realRows.length){
@@ -13873,7 +14036,8 @@ function syncUpsellOnly(opts){
   if(btn){btn.disabled=true;btn.textContent='⏳ Memuat...';}
   if(!opts.silent)toast('Mengambil klaim upsell…',3000);
   _gasGet('upsell',60000).then(function(json){
-    var rows=json.data||[];
+    if(!json||json.error||json.ok===false||!Array.isArray(json.data)||(json.availableTabs&&!json.data.length))throw new Error('server membalas tidak valid'); // balasan galat dulu mengosongkan klaim lokal
+    var rows=json.data;
     var d=Store.get();
     var idx={};d.records.concat(d.records27||[]).forEach(function(r){idx[r.id]=r;});
     var n=0,y27Hilang=0;
