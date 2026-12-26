@@ -2737,7 +2737,10 @@ const FIELD_OPTIONS=[
   {v:'productPackage',l:'Paket Produk (yang dibayar)'},{v:'packageTier',l:'Paket Aktif (STARTER/ADVANCE)'},{v:'expiryDate',l:'Tanggal Expired'},
   {v:'assignedAgent',l:'Nama Agen'},{v:'agentInitials',l:'Inisial Agen'},
   {v:'agentDisplayName',l:'Nama Lengkap Agen'},
-  {v:'id',l:'ID Outlet'},{v:'phone',l:'Nomor HP Utama'},{v:'custom',l:'(Manual)'}
+  {v:'id',l:'ID Outlet'},{v:'phone',l:'Nomor HP Utama'},{v:'custom',l:'(Manual)'},
+  // Hanya terisi dari tab Program BAU; Blast WABA biasa menolak template yang memakainya.
+  {v:'bauTagihan',l:'BAU: Jumlah Tagihan'},{v:'bauBulan',l:'BAU: Jumlah Bulan / Durasi'},{v:'bauVa',l:'BAU: Nomor VA'},
+  {v:'bauDiskon',l:'BAU: Diskon (%)'},{v:'bauHargaNormal',l:'BAU: Harga Normal'},{v:'bauHargaDiskon',l:'BAU: Harga Diskon'},{v:'bauHargaBom',l:'BAU: Harga Diskon BOM'}
 ];
 
 var PAYMENT_STATUS={
@@ -2969,10 +2972,10 @@ function nomorSaring_(rows){
   }).catch(function(){return{ok:false};});
 }
 var _nomorCsvSeq=0;
-// ── Program BAU (leader). Isi CSV = blok unggah tab WO di sheet (lewat server). Klien hanya: buang nomor internal/GC
+// ── Program BAU (leader). Data = blok unggah tab WO di sheet (lewat server), susunan CSV = template Blast WABA. Klien: buang nomor internal/GC
 // dan "Stop", menambah nomor alternatif, memecah nomor kembar, menaruh nomor test di berkas pertama. ──
 var BAU_PROGRAM_=[['h14','H-14 Tahunan'],['h7','H-7 Tahunan'],['h5b','H-5 Bulanan'],['h1','H+1 Tahunan & Bulanan'],['h7p','H+7 Tahunan & Bulanan']];
-var _bau={program:'h14',data:null,lap:null,seq:0,galat:'',muat:''};
+var _bau={program:'h14',data:null,lap:null,seq:0,galat:'',muat:'',tplId:'',fmt:'',perFile:'50',test:''};
 function bauHtml_(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 // Sel yang diawali = + - @ tidak boleh dibaca sebagai rumus saat CSV dibuka.
 function bauSel_(v){var t=cleanCsvField(v);return /^[=+\-@]/.test(t)&&!/^[+\-]?[\d. ]+$/.test(t)?"'"+t:t;}
@@ -2998,26 +3001,68 @@ function bauBaris_(bagian,alt,hariIni){
         var k=n+'\u0001'+tanda;
         if(lihat[k]){buang.sama++;return;}
         lihat[k]=1;if(i)nAlt++;
-        rows.push({phone:n,v:[n].concat(x.v.slice(1)),header:b.header,record:{expiryDate:hariIni}});
+        rows.push({phone:n,f:x.f||null,outlet:x.outlet,record:{expiryDate:hariIni}});
       });
     });
   });
   return{rows:rows,buang:buang,alternatif:nAlt};
 }
-// Header dua tab bisa berbeda (Tahunan vs Bulanan): satu kelompok berkas per susunan header.
-function bauBerkas_(rows,perFile,test,nama){
-  var kel=[],peta={};
-  rows.forEach(function(r){var k=r.header.join('\u0001');if(!peta[k])kel.push(peta[k]={header:r.header,rows:[]});peta[k].rows.push(r);});
-  var files=[];
-  kel.forEach(function(g,gi){
-    var tanda=g.header.map(function(_,i){return i;});
-    var testBaris=(gi?[]:test).map(function(p){return[cleanCsvField(p)].concat(tanda.slice(1).map(function(){return'[TEST]';})).join(',');});
-    var isi=g.rows.map(function(r){return r.v.map(bauSel_).join(',');});
-    csvBagiBerkas_(csvPutaran_(g.rows,isi),perFile,testBaris.length).forEach(function(bg,i){
-      files.push({name:nama+(kel.length>1?'_'+(gi+1):'')+bg.akhiran+'.csv',content:[g.header.map(cleanCsvField).join(',')].concat(i?[]:testBaris).concat(bg.baris).join('\n')});
-    });
+// Variabel template -> bidang baris BAU. Variabel lain (agen, paket aktif) tidak tersedia di BAU.
+var BAU_FIELD_={outletName:'full_name',email:'email',expiryDate:'expiry',productPackage:'paket',bauTagihan:'tagihan',bauBulan:'bulan',bauVa:'va',bauDiskon:'diskon',bauHargaNormal:'hargaNormal',bauHargaDiskon:'hargaDiskon',bauHargaBom:'hargaBom'};
+function tplBau_(t){return!!t&&(t.variableMap||[]).some(function(vm){return/^bau/.test(vm.field);});}
+// null = variabel ini tidak ada di program terpilih.
+function bauNilai_(vm,r){
+  if(vm.field==='custom')return String(vm.label||'');
+  if(vm.field==='id')return String(r.outlet||'');
+  if(vm.field==='phone')return r.phone;
+  var k=BAU_FIELD_[vm.field];
+  if(!k||!r.f||r.f[k]===undefined)return null;
+  return r.f[k];
+}
+function bauKosong_(v){var t=cleanCsvField(v);return!t||/^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NUM!|ERROR!)/.test(t)||/^(Rp\.?\s*)?[-\u2013\u2014]+$/i.test(t);}
+function bauNamaField_(f){var o=FIELD_OPTIONS.filter(function(x){return x.v===f;})[0];return o?o.l:f;}
+// Daftar alasan CSV tidak boleh dibuat; kosong = semua variabel terisi di semua baris.
+function bauCekTpl_(tpl,rows){
+  var out=[];
+  (tpl.variableMap||[]).forEach(function(vm){
+    var tidakAda=0,kosong=0;
+    rows.forEach(function(r){var v=bauNilai_(vm,r);if(v===null)tidakAda++;else if(bauKosong_(v))kosong++;});
+    var nama='{{'+vm.varNum+'}} '+bauNamaField_(vm.field);
+    if(tidakAda)out.push(nama+' tidak ada di program ini');
+    else if(kosong)out.push(nama+' kosong di '+kosong+' baris');
   });
+  var tanpaNama=rows.filter(function(r){return bauKosong_((r.f||{}).full_name);}).length;
+  if(tanpaNama)out.push('full_name (kolom nama) kosong di '+tanpaNama+' baris');
+  return out;
+}
+// Susunan kolom sama dengan Blast WABA: Lama = name, e-mail, phone_number, 1..n (dipecah); Baru = phone_number + satu kolom per variabel.
+function bauBerkas_(rows,tpl,fmt,perFile,test,nama){
+  var files=[],vms=tpl.variableMap||[];
+  function susun(header,isi,testIsi,maks,akhiran){
+    csvBagiBerkas_(csvPutaran_(rows,isi),maks,testIsi.length).forEach(function(bg,i){
+      files.push({name:nama+akhiran+bg.akhiran+'.csv',content:[header].concat(i?[]:testIsi).concat(bg.baris).join('\n')});
+    });
+  }
+  function sel(cols,r){return cols.map(function(vm){return bauSel_(bauNilai_(vm,r));});}
+  function selTest(cols){return cols.map(function(vm){return vm.field==='custom'?bauSel_(vm.label):'[TEST]';});}
+  if(fmt==='lama'||fmt==='keduanya'){
+    susun(['name','e-mail','phone_number'].concat(vms.map(function(vm){return String(vm.varNum);})).map(cleanCsvField).join(','),
+      rows.map(function(r){return[bauSel_(r.f.full_name),bauSel_(r.f.email||''),cleanCsvField(r.phone)].concat(sel(vms,r)).join(',');}),
+      test.map(function(p){return['[TEST]','test@majoo.id',cleanCsvField(p)].concat(selTest(vms)).join(',');}),perFile,'');
+  }
+  if(fmt==='baru'||fmt==='keduanya'){
+    var cols=csvNewCols(vms);
+    susun(['phone_number'].concat(csvNewHeaders(cols)).map(cleanCsvField).join(','),
+      rows.map(function(r){return[cleanCsvField(r.phone)].concat(sel(cols,r)).join(',');}),
+      test.map(function(p){return[cleanCsvField(p)].concat(selTest(cols)).join(',');}),0,'_baru');
+  }
   return files;
+}
+function bauTpl_(){return Templates.getAll().filter(function(t){return t.id===_bau.tplId;})[0]||null;}
+function bauFmt_(){
+  if(_bau.fmt)return _bau.fmt;
+  var v='';try{v=localStorage.getItem('klopos_csv_format_v1');}catch(e){}
+  return v==='baru'||v==='keduanya'?v:'lama';
 }
 function bauPanggil_(payload){
   return _gasPostWithRetry(payload,0,{timeoutMs:90000,noRetryOnTimeout:true}).then(function(j){
@@ -3051,11 +3096,19 @@ function bauIsiHtml_(){
     +'<div style="margin-top:8px">Siap kirim: <strong>'+hasil.rows.length+'</strong> pesan ('+hasil.alternatif+' ke nomor alternatif). Dikeluarkan: '+hasil.buang.internal+' internal/GC, '+hasil.buang.tidakSah+' nomor tidak sah, '+hasil.buang.sama+' dobel.</div>';
   if(basi.length)return out+'<div style="margin-top:8px;color:var(--red,#dc2626)">Tab '+basi.map(function(b){return bauHtml_(b.tab);}).join(', ')+' belum bertanggal hari ini ('+bauHtml_(d.hariIni)+'). CSV tidak bisa dibuat; segarkan sheet lalu muat lagi.</div></div>';
   if(ragu.length)out+='<label style="display:block;margin-top:8px"><input type="checkbox" id="bau-yakin"> Saya sudah cek di sheet bahwa tab '+ragu.map(function(b){return bauHtml_(b.tab);}).join(', ')+' berisi daftar hari ini.</label>';
+  if(hasil.rows.some(function(r){return!r.f;}))return out+'<div style="margin-top:8px;color:var(--red,#dc2626)">Server belum diperbarui; CSV belum bisa dibuat.</div></div>';
+  var tpl=bauTpl_(),fmt=bauFmt_(),masalah=tpl&&hasil.rows.length?bauCekTpl_(tpl,hasil.rows):[];
   out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
-    +'<label>Per berkas <input type="number" id="bau-perfile" value="50" min="1" style="width:80px"></label>'
-    +'<label>Nomor test <input type="text" id="bau-test" placeholder="pisah koma" style="width:220px"></label>'
-    +'<button class="btn" id="bau-csv">⬇ Buat CSV</button></div>'
-    +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan.</div>';
+    +'<label>Template <select id="bau-tpl"><option value="">— pilih template —</option>'+Templates.getAll().map(function(t){return'<option value="'+bauHtml_(t.id)+'"'+(t.id===_bau.tplId?' selected':'')+'>'+bauHtml_(t.name)+'</option>';}).join('')+'</select></label>'
+    +'<label>Format <select id="bau-fmt">'+[['lama','Lama'],['baru','Baru'],['keduanya','Lama + Baru']].map(function(o){return'<option value="'+o[0]+'"'+(o[0]===fmt?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select></label>'
+    +'<button class="btn btn-sec" id="bau-tpl-ubah"'+(tpl?'':' disabled')+'>✏ Ubah template</button><button class="btn btn-sec" id="bau-tpl-tambah">＋ Template baru</button></div>';
+  if(tpl)out+='<div style="font-size:12px;color:var(--tx2);margin-top:6px">Isi variabel: '+((tpl.variableMap||[]).map(function(vm){return bauHtml_('{{'+vm.varNum+'}} = '+(vm.field==='custom'?'teks "'+vm.label+'"':bauNamaField_(vm.field)));}).join(' · ')||'tidak ada')+'</div>';
+  if(masalah.length)out+='<div style="margin-top:6px;color:var(--red,#dc2626)">CSV tidak bisa dibuat: '+masalah.map(bauHtml_).join('; ')+'. Ganti template atau lengkapi sheet.</div>';
+  out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
+    +'<label>Per berkas <input type="number" id="bau-perfile" value="'+bauHtml_(_bau.perFile)+'" min="1" style="width:80px"></label>'
+    +'<label>Nomor test <input type="text" id="bau-test" value="'+bauHtml_(_bau.test)+'" placeholder="pisah koma" style="width:220px"></label>'
+    +'<button class="btn" id="bau-csv"'+(tpl&&!masalah.length?'':' disabled')+'>⬇ Buat CSV</button></div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan. "Per berkas" berlaku untuk format Lama.</div>';
   return out+'</div>';
 }
 function bauLaporanHtml_(){
@@ -3082,6 +3135,13 @@ function renderBau(){
   document.getElementById('bau-ambil').onclick=function(){bauMuat_('wo');};
   document.getElementById('bau-lap').onclick=function(){bauMuat_('lap');};
   var btn=document.getElementById('bau-csv');if(btn)btn.onclick=bauUnduh_;
+  var pasang=function(id,ev,f){var e=document.getElementById(id);if(e)e[ev]=f;};
+  pasang('bau-tpl','onchange',function(){_bau.tplId=this.value;renderBau();});
+  pasang('bau-fmt','onchange',function(){_bau.fmt=this.value;try{localStorage.setItem('klopos_csv_format_v1',this.value);}catch(e){}});
+  pasang('bau-perfile','oninput',function(){_bau.perFile=this.value;});
+  pasang('bau-test','oninput',function(){_bau.test=this.value;});
+  pasang('bau-tpl-ubah','onclick',function(){if(_bau.tplId)openTplModal(_bau.tplId);});
+  pasang('bau-tpl-tambah','onclick',function(){openTplModal(null);});
 }
 // Cek preferensi per 5000 nomor; satu saja gagal = tidak ada CSV.
 function bauSaringStop_(rows){
@@ -3103,6 +3163,11 @@ function bauUnduh_(){
   var yakin=document.getElementById('bau-yakin');
   if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
   if(!_bau.hasil.rows.length){toast('Tidak ada baris untuk dikirim.');return;}
+  var tpl=bauTpl_();if(!tpl){toast('Pilih template dulu.',4000);return;}
+  if(_bau.hasil.rows.some(function(r){return!r.f;})){toast('Server belum diperbarui. CSV tidak dibuat.',6000);return;}
+  var masalah=bauCekTpl_(tpl,_bau.hasil.rows);
+  if(masalah.length){toast('CSV tidak dibuat: '+masalah.join('; '),8000);return;}
+  var fmt=bauFmt_();
   var perFile=parseInt(document.getElementById('bau-perfile').value,10)||50;if(perFile<1)perFile=50;
   var test=document.getElementById('bau-test').value.split(/[,;\s]+/).map(normPhone).filter(function(p){return isValidPhone(p);});
   var seq=_bau.seq;btn.disabled=true;btn.textContent='⏳ Mengecek preferensi…';
@@ -3110,8 +3175,8 @@ function bauUnduh_(){
     btn.disabled=false;btn.textContent='⬇ Buat CSV';
     if(seq!==_bau.seq||currentTab!=='bau')return;
     if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
-    var nama='bau_'+_bau.program+'_'+d.hariIni;
-    var files=bauBerkas_(h.rows,perFile,test,nama);
+    var nama='bau_'+_bau.program+'_'+d.hariIni+'_'+String(tpl.name||'template').replace(/[^A-Za-z0-9_-]+/g,'_');
+    var files=bauBerkas_(h.rows,tpl,fmt,perFile,test,nama);
     if(!files.length){toast('Semua nomor tersaring. CSV tidak dibuat.',5000);return;}
     if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" dikeluarkan. Lanjut download '+files.length+' berkas?'))return;
     var i=0;(function lanjut(){if(i>=files.length){toast(files.length+' berkas didownload · '+h.rows.length+' pesan');return;}downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);})();
@@ -3187,7 +3252,8 @@ function isBlastDummyPhone(p){
 var CSV_NEW_HEADER_MAP={
   outletName:'nama_outlet',email:'email',productPackage:'paket',packageTier:'paket_aktif',
   expiryDate:'exp_date',assignedAgent:'nama_agen',agentInitials:'initial_agent',
-  agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone'
+  agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone',
+  bauTagihan:'jumlah_tagihan',bauBulan:'jumlah_bulan',bauVa:'nomor_va',bauDiskon:'diskon',bauHargaNormal:'harga_normal',bauHargaDiskon:'harga_diskon',bauHargaBom:'harga_diskon_bom'
 };
 // 13 Nov (operator): kolom B format Baru SELALU nama_outlet. Variabel Nama Outlet template (kalau ada)
 // dipindah ke kolom B (tanpa kolom ganda); kalau template nggak punya, kolom sintetis nama_outlet ditambah.
@@ -11012,6 +11078,7 @@ function openTestPreview(){
   var tpls=Templates.getAll();
   var tpl=tpls.find(function(t){return t.id===tplId;});
   if(!tpl){toast('Template tidak ditemukan');return;}
+  if(tplBau_(tpl)){toast('Template ini memakai variabel Program BAU. Pakai dari tab Program BAU.',6000);return;}
   var d=Store.get();
   var me=Auth.getActive();
   var isSup=Auth.isSuperior();
@@ -13232,7 +13299,7 @@ function saveTpl(){
   _gasPost({action:'upsertTemplate',template:saved||tpl}).catch(function(){toast('Tersimpan lokal — gagal sync ke server, coba Simpan lagi',5000);});
   closeModal('tpl-modal');
   toast('Template disimpan'+((saved&&saved.visibleToAgent)?' · tampil ke agen':' · leader-only'));
-  renderTab('blast');
+  if(currentTab==='bau'){if(saved)_bau.tplId=saved.id;renderBau();}else renderTab('blast');
 }
 
 // ── CSV BLAST MODAL ────────────────────────────────────────────────────────
@@ -13270,6 +13337,7 @@ function openCsvModal(){
   var tplSel=document.getElementById('blast-tpl-sel');
   var tplId=tplSel?tplSel.value:'';
   if(!tplId){toast('Pilih template terlebih dahulu');return;}
+  if(tplBau_(Templates.getAll().filter(function(t){return t.id===tplId;})[0])){toast('Template ini memakai variabel Program BAU. Pakai dari tab Program BAU.',6000);return;}
 
   var d=Store.get();
   var me=Auth.getActive();
@@ -15439,6 +15507,7 @@ tabContent.addEventListener('click',function(e){
     if(!tplId2){toast('Pilih template terlebih dahulu');return;}
     var tpls2=Templates.getAll();var tpl2=tpls2.find(function(t){return t.id===tplId2;});
     if(!tpl2){toast('Template tidak ditemukan');return;}
+    if(tplBau_(tpl2)){toast('Template ini memakai variabel Program BAU. Pakai dari tab Program BAU.',6000);return;}
     var me2t=Auth.getActive();
     // 22 Agu (operator): FIX -- sebelumnya nomorTest2 langsung di-normPhone() dari string MENTAH tanpa
     // di-split dulu, jadi multi-nomor (pisah spasi/koma) ke-strip semua non-digit terus numpuk jadi 1
