@@ -688,6 +688,39 @@ function computeAutoPaidResponse(r){
 // nge-trigger apa-apa). Caller kumpulin record yang balik true, write-back BATCH abis Store.set(),
 // bukan di tengah loop -- field lain (note/evidenceLink/updatedPhone/waStatus) TETAP dipertahankan,
 // cuma category/detail yang ke-promote.
+// ── Auto-Paid + Auto-TC kasus 2027: dijalankan SESUDAH respons 2027 digabung, pada record hasil gabungan. ─────────
+var AUTO_Y27_SEGAR_MS_=10*60*1000;
+// Auto-TC 2027: hanya bila belum ada jawaban, jawaban NO RESPONSE (sama seperti 2026), jawaban Auto-TC sendiri,
+// atau jawaban yang TERBUKTI lebih lama dari kunjungan. Waktu tidak diketahui = tidak ditimpa.
+function tcAmanY27_(r){
+  var cur=r.response||{},s=String(cur.category||'').trim().toUpperCase();
+  if((!s&&!cur.detail)||s==='NO RESPONSE')return true;
+  if(String(cur.updatedBy||'').indexOf('Sistem (Auto-TC')===0)return true;
+  var t=Date.parse(cur.updatedAt),v=Number((r.visitTC||{}).visitAt)||0;
+  return !isNaN(t)&&v>0&&t<=v;
+}
+function autoY27_(){
+  var d=Store.get(),r27=d.records27||[];
+  if(!r27.length||!d.y27RespMergedAt||Date.now()-d.y27RespMergedAt>=AUTO_Y27_SEGAR_MS_)return 0;
+  var antre={};wbQueueGet().forEach(function(x){if(x&&x.action==='writeResponse')antre[x.key]=1;});
+  var tulis=[];
+  r27.forEach(function(r){
+    if(antre[r.id])return; // ada isian yang belum terkirim: jangan disentuh
+    var oleh=null;
+    if(computeAutoPaidResponse(r)){if(!apServerAlready_(r)&&applyAutoPaidResponse(r))oleh='Sistem (Auto-Paid)';}
+    else if(r.visitTC&&r.visitTC.aturanBaru&&tcAmanY27_(r)&&applyAutoTcResponse(r))oleh='Sistem (Auto-TC Visit)';
+    if(!oleh)return;
+    var p=buildWbPayload(r,oleh,{massal:true}); // 'massal' = tanpa PIC, nomor, kompetitor, catatan, bukti
+    if(!p.Agen)delete p.Agen;
+    tulis.push(p);
+  });
+  if(tulis.length){
+    Store.set(d);
+    wbEnqueueMany_(tulis);wbFlush();
+    console.log('[auto 2027] '+tulis.length+' respons 2027 ter-update otomatis');
+  }
+  return tulis.length;
+}
 function applyAutoPaidResponse(r){
   var target=computeAutoPaidResponse(r);
   if(!target)return false;
@@ -3358,7 +3391,7 @@ function y27MuatDaftar_(antre){
       if(gen!==_y27Gen)return;
       try{
         if(berganti())return;
-        if(ok2){var d=Store.get();d.y27RespMergedAt=Date.now();Store.set(d);syncUpsellOnly({silent:true});}
+        if(ok2){var d=Store.get();d.y27RespMergedAt=Date.now();Store.set(d);try{autoY27_();}catch(eAp){console.log('[auto 2027] gagal: '+eAp.message);}syncUpsellOnly({silent:true});}
         if(!ok2)toast('⚠ Sinkron respons 2027 gagal — penyimpanan respons 2027 tetap diblok. Klik '+y27NamaSync_()+' untuk menggabungkan lagi.',9000);
         else if(gagal.length)toast('⚠ 2027 belum lengkap, gagal: '+gagal.join(', ')+'. Bulan lain tetap termuat; klik '+(leader||antre.length>3?'"Muat bulan yang belum".':'Sync 2027 lagi.'),10000);
         else toast(leader?'✅ 2027 selesai dimuat ('+y27BulanDimuat_(Store.get()).length+' bulan).':'✅ 2027 selesai dimuat: '+antre.join(', ')+'.',6000);
@@ -3523,7 +3556,7 @@ function syncY27(){
       syncResponsesOnly({silent:true,strict:true,onDone:function(ok2){
         if(gen!==_y27Gen)return;
         try{
-        if(ok2){var d2=Store.get();d2.y27RespMergedAt=Date.now();Store.set(d2);syncUpsellOnly({silent:true});}
+        if(ok2){var d2=Store.get();d2.y27RespMergedAt=Date.now();Store.set(d2);try{autoY27_();}catch(eAp){console.log('[auto 2027] gagal: '+eAp.message);}syncUpsellOnly({silent:true});}
         else toast('⚠ Sinkron respons Jan27 gagal — penyimpanan respons Jan27 tetap diblok. Klik Sync Jan27 lagi.',7000);
         if(ok2&&ok&&!_o.failedMonths)toast('✅ Jan27 selesai: data kasus, penugasan, dan respons sudah digabung.',5000);
         else if(ok2&&(!ok||_o.failedMonths))toast('⚠ Jan27 belum lengkap: '+((_o.failedMonths&&!ok)?'data kasus dan penugasan':(_o.failedMonths?'data kasus':'penugasan'))+' gagal dimuat. Respons sudah digabung; klik Sync Jan27 lagi.',8000);
@@ -5206,6 +5239,7 @@ function writeBackGcWatchlist(payload){
 // WB_FLUSH_MAX_CONSEC_FAIL gagal beruntun -- sisa antrean disimpen, dicoba lagi di panggilan berikutnya
 // (sync/startApp selanjutnya), bukan digebrak terus di pass yang sama.
 var WB_FLUSH_GAP_MS=400,WB_FLUSH_MAX_CONSEC_FAIL=5;
+var _wbJalan=0;
 // 23 Sep (fix, insiden antrean Muthia 5951 item nggak pernah keliatan ngosong): SEBELUMNYA
 // localStorage cuma ke-update SEKALI di akhir loop (abis SEMUA q.length item diproses ATAU 5 gagal
 // beruntun). Dengan antrean sebesar ini (~6rb item) x durasi per-item yang sekarang lambat (GAS lagi
@@ -5218,12 +5252,23 @@ var WB_FLUSH_GAP_MS=400,WB_FLUSH_MAX_CONSEC_FAIL=5;
 // (BUKAN reference-equality/indexOf(item) -- wbQueueGet() re-read localStorage tiap kali, objeknya
 // SELALU instance baru walau isinya sama, jadi indexOf bakal SELALU -1, ketauan pas desain fix ini).
 function wbFlush(){
-  if(wsBulkBusy)return; // v6: update massal yang mengirim; sisa antrean diambil pemicu berikutnya
+  if(wsBulkBusy||(_wbJalan&&Date.now()-_wbJalan<180000))return; // v6: update massal yang mengirim; sisa antrean diambil pemicu berikutnya
   var q=wbQueueCompact_();if(!q.length)return;
   var f6Sejak=Date.now()-15000;
+  _wbJalan=Date.now();var coba={};
   var i=0;var consecFail=0;var sentOk=0;
   (function next(){
+    if(!wsBulkBusy&&consecFail<WB_FLUSH_MAX_CONSEC_FAIL){
+      var kini=Date.now();
+      var susul=wbQueueGet().filter(function(x){
+        if(wbIsSystem_(x))return false;
+        var t=String(x['Last Edit At']||''),k=wbQueueKey_(x)+'|'+t;
+        return kini-Date.parse(t)>60000&&kini-(coba[k]||0)>300000;
+      });
+      if(susul.length)q=q.slice(0,i).concat(susul[0],q.slice(i));
+    }
     if(i>=q.length||consecFail>=WB_FLUSH_MAX_CONSEC_FAIL){
+      _wbJalan=0;
       var remaining=wbQueueGet();
       // 22 Okt (QA Ryry): toast sukses hanya bila ADA item yang benar-benar terkirim (sebelumnya muncul juga saat semua item ditolak server dan antrean kosong).
       var f6Akhir=f6Ringkas_(f6Sejak);
@@ -5232,7 +5277,9 @@ function wbFlush(){
       return;
     }
     var item=q[i];
-    if(!wbMasihDiAntrean_(item)){i++;setTimeout(next,0);return;} // v5
+    _wbJalan=Date.now();
+    if(!wbMasihDiAntrean_(item)||Date.now()-(coba[wbQueueKey_(item)+'|'+String(item['Last Edit At']||'')]||0)<=300000){i++;setTimeout(next,0);return;} // v5
+    coba[wbQueueKey_(item)+'|'+String(item['Last Edit At']||'')]=Date.now();
     wbKirim_(item).then(function(res){
       f6NpsBalasan_(item,res);
       i++;consecFail=0;sentOk++;
@@ -14629,7 +14676,9 @@ function syncVisitTCOnly(syncOpts){
       // gara2 jarak bulan seri (tie -> expired terbaru). visitTC lama di-reset dulu: sumber kebenarannya
       // form, jadi tempelan salah dari sync sebelumnya NGGAK boleh nyangkut di Store.
       d.records.forEach(function(r){if(r.visitTC)r.visitTC=null;});
+      (d.records27||[]).forEach(function(r){if(r.visitTC)r.visitTC=null;});
       var idIdx={};d.records.forEach(function(r){idIdx[r.id]=r;});
+      (d.records27||[]).forEach(function(r){idIdx[r.id]=r;}); // 2027: HANYA lewat Join Code persis (outletIdx tetap 2026)
       var exactIds={};
       var tcRows=(json.data||[]).slice().sort(function(a,b){return (a.timestamp||0)-(b.timestamp||0);});
       var exactRows=tcRows.filter(function(row){return row.joinCode&&idIdx[row.joinCode];});
@@ -14641,6 +14690,8 @@ function syncVisitTCOnly(syncOpts){
         if(row.joinCode&&idIdx[row.joinCode]){
           rec=idIdx[row.joinCode];
         }else{
+          // Join Code ber-tanggal 2027 yang kasusnya belum dimuat: jangan ditempel ke kasus 2026.
+          if(row.joinCode&&Number(String(row.joinCode).slice(-5))>=46388){notFound++;return;}
           var candidates=(outletIdx[oid]||[]).filter(function(r){return !exactIds[r.id];});
           if(!candidates.length){notFound++;return;}
           rec=pickClosestTcRecord(candidates,row.timestamp);
@@ -14666,6 +14717,7 @@ function syncVisitTCOnly(syncOpts){
         // applyAutoTcResponse JANGAN dipanggil SAMA SEKALI (dulu keduanya dipanggil tiap sync,
         // dan kalau paid menang di akhir, TC-nya sempat "menang" sesaat lalu ketimpa lagi tiap
         // klik sync ulang -- audit log oscillasi TC<->Paid nggak berguna).
+        if(isY27Rec_(rec))return; // 2027: diterapkan autoY27_ (perlu respons 2027 yang segar)
         if(computeAutoPaidResponse(rec)){
           var paidChanged=applyAutoPaidResponse(rec);
           if(paidChanged)autoChanged.push({r:rec,by:'Sistem (Auto-Paid)'});
@@ -14675,6 +14727,7 @@ function syncVisitTCOnly(syncOpts){
         }
       });
       Store.set(d);
+      try{autoY27_();}catch(eAp){console.log('[auto 2027] gagal: '+eAp.message);}
       if(autoChanged.length){
         console.log('[auto-tc] '+autoChanged.length+' respons ter-update otomatis dari Visit TC (termasuk yang ke-override paid), write-back berjalan di background');
         writeBackAutoMixedBatch(autoChanged);
@@ -14956,6 +15009,11 @@ function syncResponsesOnly(opts){
       if(note)resp.note=note;
       if(staff)resp.updatedBy=staff;
       if(link)resp.evidenceLink=link;
+      // 2027: waktu isian ikut dibawa; tanpa ini Auto-TC menganggap jawaban agen tidak bertanggal.
+      if((sum||ket)&&isY27Rec_(rec)){
+        var waktuIsi=String(row['Last Edit At']||row['Tgl Response']||'').trim();
+        if(waktuIsi&&!isNaN(Date.parse(waktuIsi))&&!(Date.parse(resp.updatedAt)>=Date.parse(waktuIsi)))resp.updatedAt=waktuIsi;
+      }
       }
       rec.response=resp;n++;
       // 13 Sep: klasifikasi GABUNGAN (Dashboard+TC precedence, sama basis sama sheet RESPONSES kolom
