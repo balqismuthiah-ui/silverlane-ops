@@ -3495,7 +3495,7 @@ function y27WriteBlocked_(d,r){
   return true;
 }
 // 27 Okt (paket Jan27, temuan 5): ganti tahun = seleksi dan filter Worksheet dikosongkan (aksi massal tidak boleh bekerja pada kasus tahun lain yang tersembunyi).
-function wsResetOnYearSwitch_(){wsSelectedIds.clear();if(typeof updateWsBulkBar==='function')updateWsBulkBar();wsSearch='';wsAgentFilter=[];wsPayment=[];wsMonthFilter=[];wsTerminFilter=[];wsHwczFilter=[];wsRespFilter=[];wsExpStart='';wsExpEnd='';wsPage=0;}
+function wsResetOnYearSwitch_(){wsSelectedIds.clear();if(typeof updateWsBulkBar==='function')updateWsBulkBar();wsSearch='';wsAgentFilter=[];wsPayment=[];wsMonthFilter=[];wsTerminFilter=[];wsHwczFilter=[];wsPaketFilter=[];wsRespFilter=[];wsExpStart='';wsExpEnd='';wsPage=0;}
 function y27ToolbarHtml_(sel,id){
   if(!y27Visible_())return'';
   var d0=Store.get(),n=y27Recs_(d0).length,jendela=y27PakaiJendela_()?y27Jendela_():null;
@@ -4705,9 +4705,10 @@ var respUpsellFilter=[]; // CLM-08 (4a): work-order queue -- filter klaim upsell
 // record (baru kebukti sejak migrasi IndexedDB ngilangin plafon localStorage lama).
 var PAGE_SIZE=300;
 var mPage=0,wsPage=0,respPage=0;
-var mYear='26'; // Master & Assign: tahun yang ditampilkan ('27' = kasus Jan27 dari d.records27)
-function mSrc_(d){return(mYear==='27'&&y27Visible_())?(d.records27||[]):d.records;}
-function mResetOnYearSwitch_(){mSearch='';mAgent=[];mBulan=[];mLifecycle=[];mBlast=[];mResp=[];mPayment=[];mVisitTc=[];mHwcz=[];mPage=0;}
+var mYear='26'; // Master & Assign: tahun yang ditampilkan ('26' | '27' | 'all', sama dengan My Worksheet)
+function mSrc_(d){return y27Pandang_(d,mYear);}
+var mTermin=[],mPaket=[],mExpStart='',mExpEnd='',wsPaketFilter=[];
+function mResetOnYearSwitch_(){mSearch='';mAgent=[];mBulan=[];mLifecycle=[];mBlast=[];mResp=[];mPayment=[];mVisitTc=[];mHwcz=[];mTermin=[];mPaket=[];mExpStart='';mExpEnd='';mPage=0;}
 var wlSearch='';
 var mLifecycle=[],mHwcz=[]; // CLM-08 (e): multi-select
 var mBulan=[]; // CLM-08 (e): multi-select
@@ -8108,6 +8109,9 @@ function masterRows(d){
     if(mBlast.length&&mBlast.indexOf(r.blastStatus)<0)return false;
     if(mLifecycle.length&&mLifecycle.indexOf(r.lifecycleStatus||'')<0)return false;
     if(mHwcz.length&&mHwcz.indexOf(String(r.hwcz||'').trim())<0)return false;
+    if(mTermin.length&&mTermin.indexOf(r.termin)<0)return false;
+    if(mPaket.length&&mPaket.indexOf(blastPaketKey(r)||'__none__')<0)return false;
+    if(mExpStart||mExpEnd){var h=r.expiredDateHistorical;if(!h||(mExpStart&&h<mExpStart)||(mExpEnd&&h>mExpEnd))return false;}
     if(mBulan.length){
       var _cm=(r.cohortMonths||r.bulan||'').split(',');
       if(!mBulan.some(function(v){return _cm.indexOf(v)>=0;}))return false;
@@ -8180,10 +8184,7 @@ function renderMaster(){
   // Build bulan filter options from cohortMonths (each record may belong to multiple months)
   var _bulanSet=new Set();
   mSrc_(d).forEach(function(r){(r.cohortMonths||r.bulan||'').split(',').forEach(function(b){if(b)_bulanSet.add(b);});});
-  var bulanVals=[..._bulanSet].sort(function(a,b){
-    var ORDER=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    return ORDER.indexOf(a)-ORDER.indexOf(b);
-  });
+  var bulanVals=[..._bulanSet].sort(function(a,b){return wsPeriodeUrut_(a)-wsPeriodeUrut_(b);});
   var bulanOptsArr=bulanVals.map(function(b){return{value:b,label:/27$/.test(b)?b.slice(0,-2)+' 27':b+' 26'};});
   var syncInfo=d.records.length>0?'<span style="font-size:11px;color:var(--tx3);margin-left:8px">'+d.records.length+' records tersimpan</span>':'';
   var lastSyncInfo='<span id="last-sync-info" style="font-size:11px;color:var(--tx3);margin-left:8px" title="Auto-sync jalan bila data >8 jam saat halaman dibuka">🕒 Terakhir sync: '+fmtSyncTime(getLastSyncAt())+'</span>';
@@ -8216,12 +8217,18 @@ function renderMaster(){
     +'<div class="frow">'
     +'<input class="fsearch" type="search" id="m-search" placeholder="🔍 Cari nama / ID / merchant / email / HP..." value="'+mSearch+'">'
     +y27ToolbarHtml_(mYear,'master-year-sel')
-    +(mYear!=='27'&&y27Visible_()?'<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus + penugasan + respons 2027">📥 '+y27NamaSync_()+'</button>':'')
+    +(mYear==='26'&&y27Visible_()?'<button class="btn btn-blu" id="sync-y27-btn" style="padding:5px 12px;font-size:12px" title="Tarik data kasus + penugasan + respons 2027">📥 '+y27NamaSync_()+'</button>':'')
     +(mYear==='27'&&y27Visible_()?'<span style="font-size:11px;color:var(--tx3);align-self:center">2027: penugasan dari sheet Assign per bulan; Assign tidak tersedia di sini.</span>':'')
+    +(mYear==='all'&&y27Visible_()?'<span style="font-size:11px;color:var(--tx3);align-self:center">Baris 2027 tanpa tombol Assign (penugasan dari sheet Assign). Round-Robin hanya 2026.</span>':'')
     +renderMultiSelect('mAgent','Agen',agentOptsArr,mAgent)
     +renderMultiSelect('mBulan','Periode',bulanOptsArr,mBulan)
     +renderMultiSelect('mLifecycle','Lifecycle',lcOptsArr,mLifecycle)
     +renderMultiSelect('mHwcz','Potensi (HWCZ)',blastHwczOpts(),mHwcz)
+    +renderMultiSelect('mTermin','Termin',[{value:'Bulanan',label:'Bulanan'},{value:'Tahunan',label:'Tahunan'}],mTermin)
+    +renderMultiSelect('mPaket','Paket Aktif',paketOpts_(mSrc_(d)),mPaket)
+    +'<input type="date" id="m-exp-start" value="'+mExpStart+'" title="Dari tanggal (Exp Historical)" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
+    +'<span style="font-size:11px;color:var(--tx3);align-self:center">s/d</span>'
+    +'<input type="date" id="m-exp-end" value="'+mExpEnd+'" title="Sampai tanggal (Exp Historical)" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
     +renderMultiSelect('mBlast','Status Blast',blastOptsArr,mBlast)
     +renderMultiSelect('mResp','Respon',respOptsArr,mResp)
     +renderMultiSelect('mPayment','Status Pembayaran',payOptsArr,mPayment)
@@ -8280,6 +8287,7 @@ function wsFilteredDasar_(d,me,isSup){
   }
   if(wsTerminFilter.length)pool=pool.filter(function(r){return wsTerminFilter.indexOf(r.termin)>=0;});
   if(wsHwczFilter.length)pool=pool.filter(function(r){return wsHwczFilter.indexOf(String(r.hwcz||'').trim())>=0;});
+  if(wsPaketFilter.length)pool=pool.filter(function(r){return wsPaketFilter.indexOf(blastPaketKey(r)||'__none__')>=0;});
   if(wsRespFilter.length)pool=pool.filter(function(r){return wsRespFilter.indexOf((r.response&&r.response.category)||'__none__')>=0;});
   // 7 Okt: filter rentang tanggal Exp (Historical) -- expiredDateHistorical udah 'YYYY-MM-DD' (lihat
   // localDateStr di sumbernya), sama format kayak value <input type="date">, jadi perbandingan string
@@ -8433,6 +8441,7 @@ function renderWorksheet(){
     +monthFilterHtml
     +terminFilterHtml
     +hwczFilterHtml
+    +renderMultiSelect('wsPaketFilter','Paket Aktif',paketOpts_(_wsBasePool),wsPaketFilter)
     +renderMultiSelect('wsRespFilter','Status Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),wsRespFilter)
     +wsJenisHtml_()
     +expRangeHtml
@@ -13461,8 +13470,12 @@ function buildMsg(tpl,rec){
 }
 
 // ── MASTER ACTIONS ─────────────────────────────────────────────────────────
+var ASSIGN_LOKAL_='Hanya tersimpan di browser ini: sheet Assign tidak berubah dan browser lain tidak ikut. Bila sheet Assign punya agen untuk outlet itu, Sync Agen akan menggantinya.';
 function handleAssignAll(){
   var d=Store.get();
+  var kosong=d.records.filter(function(r){return!r.assignedAgent||!String(r.assignedAgent).trim();}).length;
+  if(!kosong){toast('Tidak ada outlet 2026 tanpa agen — tidak ada yang diubah');return;}
+  if(!confirm('Round-Robin mengisi agen untuk '+kosong+' outlet 2026 yang belum punya agen (semuanya, bukan hanya yang sedang tersaring).\n\n'+ASSIGN_LOKAL_+'\n\nLanjutkan?'))return;
   var idx=d.nextAssignIdx||0;
   var count=0;
   d.records.forEach(function(r){
@@ -13480,7 +13493,7 @@ function handleAssignOne(id){
   var r=findRec_(d,id);
   if(!r)return;
   if(isY27Rec_(r)){toast('Penugasan kasus 2027 diambil dari sheet Assign; tidak bisa diubah di sini.');return;}
-  var agentSel=prompt('Assign "'+r.outletName+'" ke agen:\n'+AGENTS.join(', ')+'\n\nTuliskan nama agen:');
+  var agentSel=prompt('Assign "'+r.outletName+'" ke agen:\n'+AGENTS.join(', ')+'\n\n'+ASSIGN_LOKAL_+'\n\nTuliskan nama agen:');
   if(!agentSel)return;
   var found=AGENTS.find(function(a){return a.toLowerCase()===agentSel.toLowerCase();});
   if(!found){toast('Nama agen tidak dikenali');return;}
@@ -13529,7 +13542,7 @@ function handleExportCsv(){
     var resp=r.response||{};
     rows.push([r.id,cleanCsvField(r.outletName),r.expiryDate||'',r.phone||'',cleanCsvField(r.assignedAgent||''),cleanCsvField(r.email||''),cleanCsvField(r.productPackage||''),r.blastStatus||'',r.lastBlastAt||'',resp.category||'',resp.detail||'',cleanCsvField(resp.note||'')].join(','));
   });
-  downloadCSV(rows.join('\n'),'clm_export_'+(mYear==='27'&&y27Visible_()?'2027_':'')+new Date().toISOString().slice(0,10)+'.csv');
+  downloadCSV(rows.join('\n'),'clm_export_'+(!y27Visible_()||mYear==='26'?'':mYear==='27'?'2027_':'semua_')+new Date().toISOString().slice(0,10)+'.csv');
   toast('Export CSV berhasil');
 }
 
@@ -14378,6 +14391,12 @@ function blastHwczOpts(){
 // Key = uppercase+trim supaya 'Starter'/'STARTER'/' starter ' jadi satu opsi; label = tulisan pertama yang ketemu. '__none__' = outlet tanpa data paket aktif.
 var BLAST_PAKET_ORDER=['STARTER BASIC','STARTER','ADVANCE','ENTERPRISE','PRIME','PRIME PLUS'];
 function blastPaketKey(r){return String(r&&r.packageTier||'').trim().toUpperCase();}
+function paketOpts_(list){
+  var set={};
+  list.forEach(function(r){var t=String(r.packageTier||'').trim();if(t){var k=t.toUpperCase();if(!set[k])set[k]=t;}});
+  return Object.keys(set).sort(function(a,b){var ia=BLAST_PAKET_ORDER.indexOf(a),ib=BLAST_PAKET_ORDER.indexOf(b);if(ia<0)ia=99;if(ib<0)ib=99;return ia-ib||a.localeCompare(b);})
+    .map(function(k){return{value:k,label:set[k]};}).concat([{value:'__none__',label:'(Tanpa data paket)'}]);
+}
 function blastPaketOpts(){
   var set={};
   blastSemua_(Store.get()).forEach(function(r){var t=String(r.packageTier||'').trim();if(t){var k=t.toUpperCase();if(!set[k])set[k]=t;}});
@@ -15403,9 +15422,9 @@ function refreshRespResults(){respPage=0;renderResponseResults();}
 // Peta nama var-filter -> fungsi refresh yg sesuai, dipake handler checkbox .msel-opt generik.
 var MSEL_REFRESH={
   mAgent:refreshMasterBody,mBulan:refreshMasterBody,mLifecycle:refreshMasterBody,
-  mBlast:refreshMasterBody,mResp:refreshMasterBody,mPayment:refreshMasterBody,mVisitTc:refreshMasterBody,mHwcz:refreshMasterBody,
+  mBlast:refreshMasterBody,mResp:refreshMasterBody,mPayment:refreshMasterBody,mVisitTc:refreshMasterBody,mHwcz:refreshMasterBody,mTermin:refreshMasterBody,mPaket:refreshMasterBody,
   wsAgentFilter:refreshWsBody,wsPayment:refreshWsBody,
-  wsMonthFilter:refreshWsBody,wsTerminFilter:refreshWsBody,wsHwczFilter:refreshWsBody,wsRespFilter:refreshWsBody,
+  wsMonthFilter:refreshWsBody,wsTerminFilter:refreshWsBody,wsHwczFilter:refreshWsBody,wsPaketFilter:refreshWsBody,wsRespFilter:refreshWsBody,
   respCatFilter:refreshRespResults,respAgentFilter:refreshRespResults,respUpsellFilter:refreshRespResults,
   invStatusFilter:refreshInvoiceBody,invAgentFilter:refreshInvoiceBody,invCreatorFilter:refreshInvoiceBody,invBulanFilter:refreshInvoiceBody,invTcFilter:refreshInvoiceBody,
   ratingNpsStatusFilter:refreshRatingNpsBody,ratingNpsMonthFilter:refreshRatingNpsBody,ratingNpsAgentFilter:refreshRatingNpsBody,ratingNpsTypeFilter:refreshRatingNpsBody,ratingNpsExpFilter:refreshRatingNpsBody,
@@ -15476,9 +15495,11 @@ tabContent.addEventListener('change',function(e){
   }
   if(tgt.classList&&tgt.classList.contains('rn-chk')){rnToggleChk_(tgt);return;}
   if(tgt.id==='rn-chk-all'){rnToggleAll_(tgt.checked);return;}
-  if(tgt.id==='master-year-sel'){mYear=tgt.value==='27'?'27':'26';mResetOnYearSwitch_();renderTab('master');return;}
+  if(tgt.id==='master-year-sel'){mYear=y27PilihTahun_(tgt.value);mResetOnYearSwitch_();renderTab('master');return;}
   if(tgt.id==='ws-year-sel'){wsYear=y27PilihTahun_(tgt.value);wsResetOnYearSwitch_();renderTab('worksheet');return;} // 26 Okt: pemilih tahun Worksheet
   if(tgt.id==='resp-year-sel'){respYear=y27PilihTahun_(tgt.value);respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respPage=0;renderTab('response');return;}
+  if(tgt.id==='m-exp-start'){mExpStart=tgt.value;refreshMasterBody();return;}
+  if(tgt.id==='m-exp-end'){mExpEnd=tgt.value;refreshMasterBody();return;}
   if(tgt.id==='ws-exp-start'){wsExpStart=tgt.value;refreshWsBody();return;}
   if(tgt.id==='ws-exp-end'){wsExpEnd=tgt.value;refreshWsBody();return;}
   if(tgt.id==='mj-gran-sel'){myJourneyGranularity=tgt.value;renderTab('myjourney');return;}
