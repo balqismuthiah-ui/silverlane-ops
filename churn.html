@@ -3332,7 +3332,8 @@ function bauIsiHtml_(){
   out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
     +'<label>Per berkas <input type="number" id="bau-perfile" value="'+bauHtml_(_bau.perFile)+'" min="1" style="width:80px"></label>'
     +'<label>Nomor test <input type="text" id="bau-test" value="'+bauHtml_(_bau.test)+'" placeholder="pisah koma" style="width:220px"></label>'
-    +'<button class="btn btn-pri" id="bau-csv"'+(tpl&&pilih.length&&!masalah.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Buat CSV</button></div>'
+    +'<button class="btn btn-pri" id="bau-csv"'+(tpl&&pilih.length&&!masalah.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Buat CSV</button>'
+    +(Auth.isSuperior()?'<button class="btn btn-sec" id="bau-rekap"'+(pilih.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Rekap</button>':'')+'</div>'
     +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan. "Per berkas" berlaku untuk format Lama.</div>';
   return out+'</div>'+bauDaftarHtml_(t.rows,tpl);
 }
@@ -3398,6 +3399,7 @@ function renderBau(){
   document.getElementById('bau-ambil').onclick=function(){bauMuat_('wo');};
   if(sup)document.getElementById('bau-simpan-atur').onclick=bauAturSimpan_;
   var btn=document.getElementById('bau-csv');if(btn)btn.onclick=bauUnduh_;
+  var rk=document.getElementById('bau-rekap');if(rk)rk.onclick=bauRekap_;
   var pasang=function(id,ev,f){var e=document.getElementById(id);if(e)e[ev]=f;};
   pasang('bau-cadangan','onchange',function(){_bau.cadangan=this.value;renderBau();});
   // Gambar ulang tanpa menggeser posisi gulir daftar.
@@ -3427,6 +3429,58 @@ function bauSaringStop_(rows){
     });
   }
   return lanjut();
+}
+// Rekap untuk tab report tim: urutan kolom mengikuti tab itu, satu berkas per termin. Bukan berkas unggahan WABA.
+function bauRekapTgl_(s){
+  var m=/^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/.exec(String(s||'').trim());if(!m)return'';
+  var b={jan:1,feb:2,mar:3,apr:4,may:5,mei:5,jun:6,jul:7,aug:8,agu:8,sep:9,oct:10,okt:10,nov:11,dec:12,des:12}[m[2].toLowerCase()];
+  return b?m[3]+'-'+('0'+b).slice(-2)+'-'+('0'+m[1]).slice(-2):'';
+}
+// Angka panjang (VA, Join Code) ditulis ="..." supaya spreadsheet tidak membulatkannya.
+function bauRekapTeks_(v){var t=cleanCsvField(v);return/^\d+$/.test(t)?'="'+t+'"':bauSel_(v);}
+function bauRekapBerkas_(rows,off,hariIni){
+  var files=[];
+  ['Tahunan','Bulanan'].forEach(function(t){
+    var r=rows.filter(function(x){return x.termin===t;});if(!r.length)return;
+    var ke={},tahun=t==='Tahunan';
+    var judul=tahun?['Tanggal blast','Program','Unique No HP','Join Code','phone_number','full_name','Masa Aktif Berakhir Pada','Diskon (%)','Email Outlet','Harga Normal','Jumlah Tagihan','Durasi','Nomor VA','Status Akun']
+      :['Tanggal blast','Program','unique No HP','Join Code','phone_number','full_name','Email Outlet','Masa aktif berakhir pada','Jumlah Tagihan','Jumlah bulan','Nomor VA','Status Akun'];
+    var isi=r.map(function(x){
+      var f=x.f||{},n=ke[x.phone]=(ke[x.phone]||0)+1;
+      var awal=[hariIni,bauLabel_(off)+' '+t,String(n),bauRekapTeks_(f.joinCode),cleanCsvField(x.phone),bauSel_(f.full_name)],exp=bauRekapTgl_(f.expiry);
+      return awal.concat(tahun?[exp,bauSel_(f.diskon),bauSel_(f.email),bauSel_(f.hargaNormal),bauSel_(f.tagihan),bauSel_(f.bulan),bauRekapTeks_(f.va),'']
+        :[bauSel_(f.email),exp,bauSel_(f.tagihan),bauSel_(f.bulan),bauRekapTeks_(f.va),'']).join(',');
+    });
+    files.push({name:'rekap_bau_'+bauKunci_(off).replace('+','p')+'_'+t.toLowerCase()+'_'+hariIni+'.csv',content:[judul.join(',')].concat(isi).join('\n')});
+  });
+  return files;
+}
+function bauRekap_(){
+  var d=_bau.data,btn=document.getElementById('bau-rekap');if(!d||!btn||!_bau.hasil||_bau.membuat||!Auth.isSuperior())return;
+  var kini=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "Ambil daftar" lagi.',6000);return;}
+  var yakin=document.getElementById('bau-yakin');
+  if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
+  if(!cekNomorBolehCsv_())return;
+  var pilih=bauDipilih_(bauTampil_(_bau.hasil.rows).rows);
+  if(!pilih.length){toast('Tidak ada baris untuk direkap.');return;}
+  if(_bau.hasil.rows.some(function(r){return!r.f;})){toast('Server belum diperbarui. Rekap tidak dibuat.',6000);return;}
+  var seq=_bau.seq;btn.disabled=true;
+  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
+  kunci(true);
+  bauSaringStop_(pilih).then(function(h){
+    kunci(false);btn.disabled=false;
+    if(seq!==_bau.seq||currentTab!=='bau')return;
+    if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — Rekap TIDAK dibuat. Coba lagi.',6000);return;}
+    var files=bauRekapBerkas_(h.rows,_bau.off,d.hariIni);
+    if(!files.length){toast('Tidak ada baris bertermin Tahunan/Bulanan. Rekap tidak dibuat.',6000);return;}
+    var lain=h.rows.filter(function(r){return r.termin!=='Tahunan'&&r.termin!=='Bulanan';}).length;
+    var tanpaKode=h.rows.filter(function(r){return!(r.f||{}).joinCode;}).length;
+    var i=0;(function lanjut(){
+      if(i>=files.length){toast(files.length+' berkas rekap didownload'+(h.stop||h.renewal?' · '+(h.stop+h.renewal)+' nomor Stop/Renewal saja dikeluarkan':'')+(lain?' · '+lain+' baris tanpa termin tidak masuk':'')+(tanpaKode?' · '+tanpaKode+' baris tanpa Join Code':''),8000);return;}
+      downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);
+    })();
+  }).catch(function(){kunci(false);btn.disabled=false;toast('⚠ Rekap tidak dibuat (galat tak terduga).',6000);});
 }
 function bauUnduh_(){
   var d=_bau.data,btn=document.getElementById('bau-csv');if(!d||!btn||!_bau.hasil||_bau.membuat)return;
