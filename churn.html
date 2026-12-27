@@ -2893,6 +2893,7 @@ function nomorPanggil_(payload,ms){
   var habis=new Promise(function(_,tolak){setTimeout(function(){tolak(new Error('waktu habis'));},ms||45000);});
   return Promise.race([_gasPostUnchained(payload),habis]).then(function(j){
     if(!j||j.ok!==true)throw new Error((j&&j.error)||'balasan server tidak sah');
+    if(payload.action==='nomorSimpan'&&typeof _cekNomor!=='undefined')_cekNomor.waktu=0;
     return j;
   });
 }
@@ -2975,7 +2976,7 @@ var _nomorCsvSeq=0;
 // ── Program BAU (leader). Data = blok unggah tab WO di sheet (lewat server), susunan CSV = template Blast WABA. Klien: buang nomor internal/GC
 // dan "Stop", menambah nomor alternatif, memecah nomor kembar, menaruh nomor test di berkas pertama. ──
 var BAU_PROGRAM_=[['h14','H-14 Tahunan'],['h7','H-7 Tahunan'],['h5b','H-5 Bulanan'],['h1','H+1 Tahunan & Bulanan'],['h7p','H+7 Tahunan & Bulanan']];
-var _bau={program:'h14',data:null,lap:null,seq:0,galat:'',muat:'',tplId:'',fmt:'',perFile:'50',test:'',cadangan:'',lepas:{},membuat:false};
+var _bau={program:'h14',data:null,lap:null,seq:0,galat:'',muat:'',tplId:'',fmt:'',perFile:'50',test:'',cadangan:'',lepas:{},membuat:false,sembunyiLunas:true,sembunyiNeg:true,tampil:[]};
 function bauHtml_(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 // Sel yang diawali = + - @ tidak boleh dibaca sebagai rumus saat CSV dibuka.
 function bauSel_(v){var t=cleanCsvField(v);return /^[=+\-@]/.test(t)&&!/^[+\-]?[\d. ]+$/.test(t)?"'"+t:t;}
@@ -3012,22 +3013,84 @@ var BAU_FIELD_={outletName:'full_name',email:'email',expiryDate:'expiry',product
 function tplBau_(t){return!!t&&(t.variableMap||[]).some(function(vm){return/^bau/.test(vm.field);});}
 // Agen dan paket aktif diambil dari data dashboard per ID Outlet (catatan expired terbaru yang terisi). Agen kosong atau nonaktif -> agen cadangan bila dipilih.
 var BAU_AGEN_={assignedAgent:1,agentInitials:1,agentDisplayName:1};
-function bauLengkapi_(rows,semua,cadangan){
-  var peta={};
-  semua.slice().sort(function(a,b){return String(b.expiryDate||'').localeCompare(String(a.expiryDate||''));}).forEach(function(r){
-    var id=String(r.outletId||'');if(!id)return;
-    var p=peta[id]||(peta[id]={agen:'',paket:''});
-    var agen=String(r.assignedAgent||'').trim(),paket=String(r.packageTier||'').trim();
-    if(!p.agen&&agen&&agen!=='-')p.agen=agen;
-    if(!p.paket&&paket&&paket!=='-')p.paket=paket;
+function bauLengkapi_(rows,semua,cadangan,hariIni){
+  var perlu={},peta={};rows.forEach(function(r){perlu[r.outlet]=1;});
+  var t=function(v){return String(v||'');};
+  // Siklus yang sedang berjalan: expired 45 hari lalu s/d 15 hari ke depan. Siklus sesudahnya (mis. 2027 yang belum dihubungi) tidak dipakai.
+  var pusat=Date.parse((hariIni||new Date(Date.now()+25200000).toISOString().slice(0,10))+'T00:00:00Z');
+  var geser=function(n){return new Date(pusat+n*86400000).toISOString().slice(0,10);},dari=geser(-45),sampai=geser(15);
+  semua.filter(function(r){return perlu[t(r.outletId)]===1;}).sort(function(a,b){
+    return t(b.expiryDate).localeCompare(t(a.expiryDate))||t(b.expiredDateHistorical).localeCompare(t(a.expiredDateHistorical));
+  }).forEach(function(r){
+    var id=t(r.outletId);if(!id)return;
+    var p=peta[id];
+    if(!p)p=peta[id]={agen:'',paket:'',termin:'',hwcz:'',siklus:[],rec:r};
+    var tgl=t(r.expiredDateHistorical||r.expiryDate).slice(0,10);
+    if(tgl>=dari&&tgl<=sampai)p.siklus.push({tgl:tgl,r:r});
+    [['agen','assignedAgent'],['paket','packageTier'],['termin','termin'],['hwcz','hwcz']].forEach(function(k){
+      var v=t(r[k[1]]).trim();if(!p[k[0]]&&v&&v!=='-')p[k[0]]=v;
+    });
+  });
+  var tolak=tolakPeta_(semua);
+  Object.keys(peta).forEach(function(id){
+    var p=peta[id];
+    p.siklus.sort(function(a,b){return b.tgl.localeCompare(a.tgl);});
+    // Respon terakhir yang terisi dalam jendela (siklus baru tanpa respon tidak menghapus penolakan); status bayar dari siklus terbaru.
+    var isi=p.siklus.filter(function(x){return x.r.response&&x.r.response.category;})[0],kini=p.siklus[0];
+    var akhir=isi?String(isi.r.response.category):'';
+    p.respon=tolak[id]||(TOLAK_.indexOf(akhir)>=0?'':akhir);
+    p.lunas=!!kini&&(kini.r.paymentStatus==='paid'||!!(kini.r.response&&PAID_DETAILS.indexOf(kini.r.response.detail)>=0));
   });
   rows.forEach(function(row){
     var p=peta[row.outlet];
     var a=p&&p.agen?AgentsConfig.getByName(p.agen):null;
     row.adaData=!!p;row.agenNonaktif=!!a&&a.status==='inactive';
     row.agenAsli=p&&!row.agenNonaktif?p.agen:'';row.agen=row.agenAsli||cadangan||'';row.paketAktif=p?p.paket:'';
+    row.termin=p?p.termin:'';row.hwcz=p?p.hwcz:'';row.respon=p?p.respon:'';row.lunas=!!(p&&p.lunas);
+    if(p)row.rec=p.rec;
   });
   return rows;
+}
+// Filter daftar BAU, sama dengan Blast WABA. Nomor internal/GC sudah dibuang lebih dulu oleh bauBaris_.
+var bauTermin=[],bauPaket=[],bauHwcz=[],bauResp=[],bauAgen=[];
+function bauNilaiSaring_(r){
+  return{bauTermin:r.termin||'__none__',bauPaket:String(r.paketAktif||'').toUpperCase()||'__none__',bauHwcz:r.hwcz||'__none__',bauResp:r.respon||'__none__',bauAgen:r.agenAsli||'__none__'};
+}
+function bauTampil_(rows){
+  var pilihan={bauTermin:bauTermin,bauPaket:bauPaket,bauHwcz:bauHwcz,bauResp:bauResp,bauAgen:bauAgen};
+  var h={rows:[],lunas:0,negatif:0,tidakValid:0,saring:0};
+  rows.forEach(function(r){
+    if(_bau.sembunyiLunas&&r.lunas){h.lunas++;return;}
+    if(_bau.sembunyiNeg&&responSembunyi_({response:{category:r.respon}},bauResp)){h[r.respon==='RESPON NEGATIF'?'negatif':'tidakValid']++;return;}
+    var v=bauNilaiSaring_(r);
+    if(Object.keys(pilihan).some(function(k){return pilihan[k].length&&pilihan[k].indexOf(v[k])<0;})){h.saring++;return;}
+    h.rows.push(r);
+  });
+  return h;
+}
+function bauSaringHtml_(rows){
+  var opsi=function(kunci,urut){
+    var ada={};rows.forEach(function(r){var v=bauNilaiSaring_(r)[kunci];if(v!=='__none__')ada[v]=1;});
+    var d=Object.keys(ada).sort(function(a,b){var ia=urut.indexOf(a),ib=urut.indexOf(b);if(ia<0)ia=99;if(ib<0)ib=99;return ia-ib||a.localeCompare(b);});
+    return d.map(function(v){return{value:v,label:v};}).concat([{value:'__none__',label:'(Kosong)'}]);
+  };
+  var cek=function(id,on,teks){return'<label style="font-size:12px;color:var(--tx2);display:flex;align-items:center;gap:4px"><input type="checkbox" id="'+id+'"'+(on?' checked':'')+'>'+teks+'</label>';};
+  return'<div id="bau-saring" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
+    +renderMultiSelect('bauTermin','Termin',opsi('bauTermin',['Tahunan','Bulanan']),bauTermin)
+    +renderMultiSelect('bauPaket','Paket Aktif',opsi('bauPaket',BLAST_PAKET_ORDER),bauPaket)
+    +renderMultiSelect('bauHwcz','Potensi (HWCZ)',opsi('bauHwcz',HWCZ_ORDER),bauHwcz)
+    +renderMultiSelect('bauResp','Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),bauResp)
+    +renderMultiSelect('bauAgen','Agen',opsi('bauAgen',[]),bauAgen)
+    +cek('bau-hide-lunas',_bau.sembunyiLunas,'Sembunyikan sudah bayar')
+    +cek('bau-hide-neg',_bau.sembunyiNeg,'Sembunyikan respon negatif dan nomor tidak valid')
+    +'</div>';
+}
+// Gambar ulang tanpa menutup panel filter yang sedang dibuka.
+function bauGambarSaring_(){
+  var m=document.querySelector('#bau-saring .msel.open'),n=m&&m.getAttribute('data-msel'),p=m&&m.querySelector('.msel-panel'),g=p?p.scrollTop:0;
+  renderBau();
+  var b=n&&document.querySelector('#bau-saring .msel[data-msel="'+n+'"]');
+  if(b){b.classList.add('open');b.querySelector('.msel-panel').scrollTop=g;}
 }
 function bauDipilih_(rows){return rows.filter(function(r){return!_bau.lepas[r.kunci];});}
 function bauPakaiAgen_(tpl){return!!tpl&&(tpl.variableMap||[]).some(function(vm){return BAU_AGEN_[vm.field]===1;});}
@@ -3100,7 +3163,7 @@ function bauPanggil_(payload){
 }
 function bauMuat_(apa){
   var seq=++_bau.seq;_bau.galat='';_bau.muat=apa;
-  if(apa==='wo'){_bau.data=null;_bau.lepas={};}else _bau.lap=null;
+  if(apa==='wo'){_bau.data=null;_bau.lepas={};_cekNomor.waktu=0;cekNomorMuat_();}else _bau.lap=null;
   renderBau();
   bauPanggil_(apa==='wo'?{action:'bauWo',program:_bau.program}:{action:'bauLaporan'}).then(function(j){
     if(seq!==_bau.seq)return;
@@ -3114,20 +3177,21 @@ function bauMuat_(apa){
 }
 function bauDaftarHtml_(rows,tpl){
   var vms=tpl?tpl.variableMap||[]:[],agen=bauPakaiAgen_(tpl);
-  var th='<th><input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(bauDipilih_(rows).length===rows.length?' checked':'')+'></th><th>ID</th><th>Nama Outlet</th><th>Nomor HP</th><th>Agen (Inisial)</th>'
+  var th='<th><input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(bauDipilih_(rows).length===rows.length?' checked':'')+'></th><th>ID</th><th>Nama Outlet</th><th>Nomor HP</th><th>Agen (Inisial)</th><th>Termin</th><th>Paket</th><th>HWCZ</th><th>Respon</th>'
     +vms.map(function(vm){return'<th>'+bauHtml_('{{'+vm.varNum+'}} '+(vm.field==='custom'?'teks':bauNamaField_(vm.field)))+'</th>';}).join('');
   var tr=rows.map(function(r,i){
     var tanpa=!r.agenAsli;
     var tandaAgen=tanpa?'<span class="badge badge-org" style="font-size:10px">'+(r.agenNonaktif?'agen nonaktif':r.adaData?'tanpa agen':'tidak ada di data dashboard')+'</span>'+(r.agen?' → '+bauHtml_(AgentsConfig.getInitials(r.agen)):''):bauHtml_(AgentsConfig.getInitials(r.agen));
     return'<tr'+(tanpa&&agen&&!r.agen?' style="background:rgba(220,38,38,.07)"':'')+'><td><input type="checkbox" class="bau-chk" data-i="'+i+'"'+(_bau.lepas[r.kunci]?'':' checked')+(_bau.membuat?' disabled':'')+'></td>'
       +'<td>'+bauHtml_(r.outlet)+'</td><td>'+bauHtml_((r.f||{}).full_name||'—')+'</td>'
-      +'<td class="phone-full">'+bauHtml_(r.phone)+(r.alt?' <span class="badge badge-gray" style="font-size:10px">alternatif</span>':'')+'</td>'
+      +'<td class="phone-full">'+bauHtml_(r.phone)+(r.alt?' <span class="badge badge-gray" style="font-size:10px">alternatif</span>':'')+(r.dariCek?' <span class="badge badge-gray" style="font-size:10px">Cek Nomor</span>':'')+'</td>'
       +'<td>'+tandaAgen+'</td>'
+      +[r.termin,r.paketAktif,r.hwcz,r.respon].map(function(v){return'<td>'+bauHtml_(v||'—')+'</td>';}).join('')
       +vms.map(function(vm){var v=bauNilai_(vm,r);return v===null||bauKosong_(v)?'<td style="color:var(--red,#dc2626)">kosong</td>':'<td>'+bauHtml_(cleanCsvField(v))+'</td>';}).join('')
       +'</tr>';
   }).join('');
   return'<div class="card" style="padding:0;margin-top:10px"><div class="tbl-wrap" style="max-height:60vh;overflow:auto"><table class="ctbl" style="width:100%;white-space:nowrap"><thead><tr>'+th+'</tr></thead><tbody id="bau-tbody">'
-    +(tr||'<tr><td colspan="'+(5+vms.length)+'" class="empty">Tidak ada baris</td></tr>')+'</tbody></table></div></div>'
+    +(tr||'<tr><td colspan="'+(9+vms.length)+'" class="empty">Tidak ada baris</td></tr>')+'</tbody></table></div></div>'
     +'<div style="font-size:11px;color:var(--tx3);margin-top:4px">Hanya baris bercentang yang masuk CSV. Nomor "Stop" belum tersaring di daftar ini (dicek saat tombol Buat CSV ditekan).</div>';
 }
 function bauIsiHtml_(){
@@ -3135,8 +3199,12 @@ function bauIsiHtml_(){
   var basi=d.bagian.filter(function(b){return b.segar===false;});
   var ragu=d.bagian.filter(function(b){return b.segar===null;});
   var h=Store.get(),semua=(h.records||[]).concat(h.records27||[]);
-  var hasil=bauBaris_(d.bagian,bauAlternatif_(semua),d.hariIni);
-  bauLengkapi_(hasil.rows,semua,_bau.cadangan);
+  var alt=bauAlternatif_(semua);
+  Object.keys(_cekNomor.tambah).forEach(function(o){var a=alt[o]||(alt[o]=[]);_cekNomor.tambah[o].forEach(function(n){if(a.indexOf(n)<0)a.push(n);});});
+  var hasil=bauBaris_(d.bagian,alt,d.hariIni),salah=0;
+  hasil.rows=hasil.rows.filter(function(r){if(_cekNomor.salah[r.outlet+'|'+r.phone]){salah++;return false;}return true;});
+  hasil.rows.forEach(function(r){r.dariCek=(_cekNomor.tambah[r.outlet]||[]).indexOf(r.phone)>=0;});
+  bauLengkapi_(hasil.rows,semua,_bau.cadangan,d.hariIni);
   _bau.hasil=hasil;
   var out='<div class="card" style="padding:14px;margin-top:10px;font-size:13px">'
     +d.bagian.map(function(b){return'<div>Tab <strong>'+bauHtml_(b.tab)+'</strong>: '+b.baris.length+' baris'+(b.tglTab?' · tanggal '+bauHtml_(b.tglTab):' · tanggal tidak terbaca')+(b.dibuang?' · '+b.dibuang+' baris tidak cocok tanggal/status, tidak diambil':'')+(b.bayarBaru?' · '+b.bayarBaru+' dibuang karena sudah ada pembayaran 20 hari terakhir':'')+'</div>';}).join('')
@@ -3144,7 +3212,13 @@ function bauIsiHtml_(){
   if(basi.length)return out+'<div style="margin-top:8px;color:var(--red,#dc2626)">Tab '+basi.map(function(b){return bauHtml_(b.tab);}).join(', ')+' belum bertanggal hari ini ('+bauHtml_(d.hariIni)+'). CSV tidak bisa dibuat; segarkan sheet lalu muat lagi.</div></div>';
   if(ragu.length)out+='<label style="display:block;margin-top:8px"><input type="checkbox" id="bau-yakin"> Saya sudah cek di sheet bahwa tab '+ragu.map(function(b){return bauHtml_(b.tab);}).join(', ')+' berisi daftar hari ini.</label>';
   if(hasil.rows.some(function(r){return!r.f;}))return out+'<div style="margin-top:8px;color:var(--red,#dc2626)">Server belum diperbarui; CSV belum bisa dibuat.</div></div>';
-  var tpl=bauTpl_(),fmt=bauFmt_(),pilih=bauDipilih_(hasil.rows),masalah=tpl&&pilih.length?bauCekTpl_(tpl,pilih):[];
+  out+=cekNomorStatusHtml_();
+  if(salah)out+='<div style="color:var(--tx2)">'+salah+' baris bernomor salah (Cek Nomor) dibuang dari daftar.</div>';
+  var t=bauTampil_(hasil.rows);_bau.tampil=t.rows;
+  out+=bauSaringHtml_(hasil.rows);
+  var sembunyi=[[t.lunas,'sudah bayar'],[t.negatif,'respon negatif'],[t.tidakValid,'nomor tidak valid'],[t.saring,'tersaring filter']].filter(function(x){return x[0];}).map(function(x){return x[0]+' '+x[1];});
+  out+='<div style="margin-top:6px;color:var(--tx2)">Tampil: <strong>'+t.rows.length+'</strong> pesan'+(sembunyi.length?' · tidak ditampilkan: '+sembunyi.join(', '):'')+'</div>';
+  var tpl=bauTpl_(),fmt=bauFmt_(),pilih=bauDipilih_(t.rows),masalah=tpl&&pilih.length?bauCekTpl_(tpl,pilih):[];
   var tanpaAgen=pilih.filter(function(r){return!r.agenAsli;}).length;
   out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
     +'<label>Template <select id="bau-tpl"><option value="">— pilih template —</option>'+Templates.getAll().map(function(t){return'<option value="'+bauHtml_(t.id)+'"'+(t.id===_bau.tplId?' selected':'')+'>'+bauHtml_(t.name)+'</option>';}).join('')+'</select></label>'
@@ -3154,13 +3228,13 @@ function bauIsiHtml_(){
   if(tanpaAgen&&bauPakaiAgen_(tpl))out+='<div style="margin-top:8px"><label>Agen cadangan untuk '+tanpaAgen+' baris tanpa agen aktif <select id="bau-cadangan"'+(_bau.membuat?' disabled':'')+'><option value="">— belum dipilih —</option>'
     +AgentsConfig.getAll().filter(function(a){return a.status!=='inactive';}).map(function(a){return'<option value="'+bauHtml_(a.name)+'"'+(a.name===_bau.cadangan?' selected':'')+'>'+bauHtml_(a.name)+'</option>';}).join('')+'</select></label></div>';
   if(masalah.length)out+='<div style="margin-top:6px;color:var(--red,#dc2626)">CSV tidak bisa dibuat: '+masalah.map(bauHtml_).join('; ')+'. Lepas centang baris itu, pilih agen cadangan, ganti template, atau lengkapi sheet.</div>';
-  out+='<div style="margin-top:8px">Dipilih: <strong>'+pilih.length+'</strong> dari '+hasil.rows.length+' pesan</div>';
+  out+='<div style="margin-top:8px">Dipilih: <strong>'+pilih.length+'</strong> dari '+t.rows.length+' pesan</div>';
   out+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
     +'<label>Per berkas <input type="number" id="bau-perfile" value="'+bauHtml_(_bau.perFile)+'" min="1" style="width:80px"></label>'
     +'<label>Nomor test <input type="text" id="bau-test" value="'+bauHtml_(_bau.test)+'" placeholder="pisah koma" style="width:220px"></label>'
-    +'<button class="btn" id="bau-csv"'+(tpl&&pilih.length&&!masalah.length?'':' disabled')+'>⬇ Buat CSV</button></div>'
+    +'<button class="btn" id="bau-csv"'+(tpl&&pilih.length&&!masalah.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Buat CSV</button></div>'
     +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan. "Per berkas" berlaku untuk format Lama.</div>';
-  return out+'</div>'+bauDaftarHtml_(hasil.rows,tpl);
+  return out+'</div>'+bauDaftarHtml_(t.rows,tpl);
 }
 function bauLaporanHtml_(){
   var l=_bau.lap;if(!l)return'';
@@ -3182,7 +3256,7 @@ function renderBau(){
     +(_bau.muat?'<div style="font-size:13px;color:var(--tx2)">Memuat dari sheet…</div>':'')
     +(_bau.galat?'<div class="card" style="padding:12px;color:var(--red,#dc2626)">Gagal: '+bauHtml_(_bau.galat)+'</div>':'')
     +bauIsiHtml_()+bauLaporanHtml_();
-  document.getElementById('bau-program').onchange=function(){_bau.program=this.value;_bau.data=null;_bau.cadangan='';_bau.lepas={};_bau.seq++;_bau.muat='';_bau.galat='';renderBau();};
+  document.getElementById('bau-program').onchange=function(){_bau.program=this.value;_bau.data=null;_bau.cadangan='';_bau.lepas={};bauTermin=[];bauPaket=[];bauHwcz=[];bauResp=[];bauAgen=[];_bau.sembunyiLunas=true;_bau.sembunyiNeg=true;_bau.seq++;_bau.muat='';_bau.galat='';renderBau();};
   document.getElementById('bau-ambil').onclick=function(){bauMuat_('wo');};
   document.getElementById('bau-lap').onclick=function(){bauMuat_('lap');};
   var btn=document.getElementById('bau-csv');if(btn)btn.onclick=bauUnduh_;
@@ -3190,8 +3264,12 @@ function renderBau(){
   pasang('bau-cadangan','onchange',function(){_bau.cadangan=this.value;renderBau();});
   // Gambar ulang tanpa menggeser posisi gulir daftar.
   var gambar=function(){var w=document.querySelector('#bau-tbody'),g=w?w.closest('.tbl-wrap').scrollTop:0;renderBau();w=document.querySelector('#bau-tbody');if(w)w.closest('.tbl-wrap').scrollTop=g;};
-  pasang('bau-semua','onchange',function(){var on=this.checked;_bau.lepas={};if(!on&&_bau.hasil)_bau.hasil.rows.forEach(function(r){_bau.lepas[r.kunci]=1;});gambar();});
-  pasang('bau-tbody','onchange',function(e){var t=e.target;if(!t||!t.classList||!t.classList.contains('bau-chk'))return;var r=_bau.hasil.rows[+t.getAttribute('data-i')];if(!r)return;if(t.checked)delete _bau.lepas[r.kunci];else _bau.lepas[r.kunci]=1;gambar();});
+  pasang('bau-semua','onchange',function(){var on=this.checked;_bau.tampil.forEach(function(r){if(on)delete _bau.lepas[r.kunci];else _bau.lepas[r.kunci]=1;});gambar();});
+  pasang('bau-hide-lunas','onchange',function(){_bau.sembunyiLunas=this.checked;gambar();});
+  pasang('bau-hide-neg','onchange',function(){_bau.sembunyiNeg=this.checked;gambar();});
+  pasang('cek-nomor-ulang','onclick',function(e){e.stopPropagation();_cekNomor.waktu=0;cekNomorMuat_();renderBau();});
+  if(_bau.membuat)Array.prototype.forEach.call(document.querySelectorAll('#bau-saring input,#bau-saring button'),function(e){e.disabled=true;});
+  pasang('bau-tbody','onchange',function(e){var t=e.target;if(!t||!t.classList||!t.classList.contains('bau-chk'))return;var r=_bau.tampil[+t.getAttribute('data-i')];if(!r)return;if(t.checked)delete _bau.lepas[r.kunci];else _bau.lepas[r.kunci]=1;gambar();});
   pasang('bau-tpl','onchange',function(){_bau.tplId=this.value;renderBau();});
   pasang('bau-fmt','onchange',function(){_bau.fmt=this.value;try{localStorage.setItem('klopos_csv_format_v1',this.value);}catch(e){}});
   pasang('bau-perfile','oninput',function(){_bau.perFile=this.value;});
@@ -3218,7 +3296,8 @@ function bauUnduh_(){
   if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "Ambil daftar hari ini" lagi.',6000);return;}
   var yakin=document.getElementById('bau-yakin');
   if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
-  var pilih=bauDipilih_(_bau.hasil.rows);
+  if(!cekNomorBolehCsv_())return;
+  var pilih=bauDipilih_(bauTampil_(_bau.hasil.rows).rows);
   if(!pilih.length){toast('Tidak ada baris untuk dikirim.');return;}
   var tpl=bauTpl_();if(!tpl){toast('Pilih template dulu.',4000);return;}
   if(_bau.hasil.rows.some(function(r){return!r.f;})){toast('Server belum diperbarui. CSV tidak dibuat.',6000);return;}
@@ -3229,7 +3308,7 @@ function bauUnduh_(){
   var test=document.getElementById('bau-test').value.split(/[,;\s]+/).map(normPhone).filter(function(p){return isValidPhone(p);});
   var seq=_bau.seq;btn.disabled=true;btn.textContent='⏳ Mengecek preferensi…';
   // Selama daftar yang dipilih sedang diproses, centang tidak boleh berubah.
-  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-cadangan'),function(e){e.disabled=on;});};
+  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
   kunci(true);
   bauSaringStop_(pilih).then(function(h){
     kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
@@ -4956,6 +5035,33 @@ var mSearch='',mAgent=[],mBlast=[],mResp=[]; // CLM-08 (e): semua multi-select (
 var mPayment=[]; // CLM-08 (c)+(e): filter Status Pembayaran, multi-select
 var masterCountText=''; // CLM-08: teks counter #master-count, di-set masterRows() sebelum span-nya ada di DOM
 var blastHidePaid=true;
+var blastHideNeg=true; // bawaan: respon negatif, nomor tidak valid, dan nomor terkunci (sales/internal/dummy) disembunyikan
+// Respon yang disembunyikan secara bawaan; dipilih sendiri di filter Respon = tetap ditampilkan.
+var TOLAK_=['RESPON NEGATIF','NOMOR TIDAK VALID'];
+// ID Outlet -> penolakan yang masih berlaku, dari semua catatan 2026 dan 2027. Catatan kosong, NO RESPONSE, dan BUKAN RENEWAL tidak menghapusnya;
+// yang menghapus hanya RESPON POSITIF yang lebih baru atau pembayaran sesudahnya. Waktu = jam isi respons, atau tanggal siklus bila kosong (lunas: hanya siklus yang sudah lewat).
+function tolakPeta_(semua){
+  var per={};
+  semua.forEach(function(r){
+    var id=String(r.outletId||'');if(!id)return;
+    var p=per[id]||(per[id]={tolak:-1,cat:'',pulih:-1});
+    var resp=r.response||{},c=resp.category||'';
+    var isi=Date.parse(resp.updatedAt||'')||0,siklus=Date.parse(localDateStr(r.expiredDateHistorical||r.expiryDate))||0,w=isi||siklus;
+    if(r.paymentStatus==='paid'||PAID_DETAILS.indexOf(resp.detail)>=0){p.pulih=Math.max(p.pulih,isi||(siklus<=Date.now()?siklus:0));return;}
+    if(TOLAK_.indexOf(c)>=0){if(w>p.tolak){p.tolak=w;p.cat=c;}}
+    else if(c==='RESPON POSITIF'&&w>p.pulih)p.pulih=w;
+  });
+  var out={};
+  Object.keys(per).forEach(function(id){var p=per[id];if(p.tolak>=0&&p.tolak>p.pulih)out[id]=p.cat;});
+  return out;
+}
+function tolakBlast_(){var d=Store.get();return tolakPeta_((d.records||[]).concat(d.records27||[]));}
+// Catatan untuk satu baris Blast, dengan penolakan tingkat outlet (tanpa ID Outlet: respon catatan itu sendiri).
+function tolakRec_(rec,peta){return rec&&rec.outletId?{response:{category:peta[String(rec.outletId)]||''}}:rec;}
+function responSembunyi_(rec,dipilih){
+  var c=rec&&rec.response&&rec.response.category;
+  return(c==='RESPON NEGATIF'||c==='NOMOR TIDAK VALID')&&(dipilih||[]).indexOf(c)<0;
+}
 var blastAgentFilter=[]; // CLM-11 A4: multi-select, leader-only, array kosong = semua agen
 // CLM-05 UX (operator 13 Jul): search outlet/nomor/ID di Blast WABA (cari nomor exploded 1 outlet) +
 // CAP render. Tabel blast di-explode per-nomor (21rb+ baris di scope leader) & DIRENDER SEMUA sekaligus
@@ -5779,6 +5885,77 @@ function fmtMetricVal(val,unit){
 // status GC-nya sendiri (gcFlagMap[nomor] -- gabungan sheet-sync + flag dashboard, cek confirmed doang):
 // nomor internal/sales ke-flag & nggak keblast, alternatif bersih tetep keblast. Key = id_nomor (unik).
 // Fallback: record lama pra-resync (belum ada phoneAlts) -> pakai r.phone tunggal.
+// ── Hasil Cek Nomor (bulan 2027) untuk Blast dan Program BAU. Sumber: nomorDaftar (agen hanya menerima outlet miliknya). ──
+var _cekNomor={status:'belum',kunci:'',waktu:0,galat:'',salah:{},tambah:{},janji:null,seq:0};
+var CEK_SALAH_=['Nomor salah / tidak valid','Nomor salah'],CEK_INTERNAL_=['Internal sales','Internal selain sales','Nomor sales','Nomor internal'];
+// Jan27 s/d bulan (hari ini + 60 hari), hanya bulan yang kasusnya ada di browser ini (Jan27 selalu).
+function cekNomorBulan_(){
+  var t=new Date(Date.now()+7*3600000+60*86400000),n=Math.max(0,Math.min(11,(t.getUTCFullYear()-2027)*12+t.getUTCMonth()));
+  var ada={Jan27:1};(Store.get().records27||[]).forEach(function(r){ada[r.bulan]=1;});
+  return Y27_BULAN_.slice(0,n+1).filter(function(m){return ada[m];});
+}
+function cekNomorKunci_(){return Auth.getActive()+'|'+cekNomorBulan_().join(',');}
+// baris server -> {salah:{'outlet|nomor':1}, tambah:{outlet:[nomor]}}. Isian terbaru yang tidak kosong menang.
+function cekNomorOlah_(baris){
+  var per={};
+  function isi(o,n){var k=o+'|'+n;return per[k]||(per[k]={o:o,n:n,ind:'',hasil:'',pakai:false});}
+  baris.slice().sort(function(a,b){return String(a.waktu).localeCompare(String(b.waktu));}).forEach(function(r){
+    var o=String(r.outletId||''),n=normPhone(r.nomor);if(!o||!n)return;
+    var x=isi(o,n);
+    if(r.indikasi)x.ind=r.indikasi;
+    if(r.hasil)x.hasil=r.hasil;
+    if(r.baru)x.pakai=true;
+    var alt=r.alternatif?normPhone(r.alternatif):'';if(alt)isi(o,alt).pakai=true;
+  });
+  var salah={},tambah={};
+  Object.keys(per).forEach(function(k){
+    var x=per[k];
+    if(CEK_SALAH_.indexOf(x.ind)>=0){salah[k]=1;return;}
+    if(CEK_INTERNAL_.indexOf(x.ind)>=0||!isValidPhone(x.n))return;
+    if(x.pakai||x.hasil==='Respon'||x.hasil==='Dipakai deal')(tambah[x.o]||(tambah[x.o]=[])).push(x.n);
+  });
+  return{salah:salah,tambah:tambah};
+}
+function cekNomorSiap_(){return _cekNomor.status==='ok'&&_cekNomor.kunci===cekNomorKunci_()&&Date.now()-_cekNomor.waktu<600000;}
+function cekNomorMuat_(){
+  if(cekNomorSiap_())return Promise.resolve(true);
+  var kunci=cekNomorKunci_();
+  if(_cekNomor.status==='muat'&&_cekNomor.kunci===kunci)return _cekNomor.janji;
+  if(_cekNomor.kunci!==kunci){_cekNomor.salah={};_cekNomor.tambah={};}
+  var seq=++_cekNomor.seq;_cekNomor.status='muat';_cekNomor.kunci=kunci;_cekNomor.galat='';
+  var gambar=function(){if(currentTab==='bau')renderBau();else if(currentTab==='blast')renderBlast();};
+  _cekNomor.janji=Promise.all(cekNomorBulan_().map(function(m){
+    return nomorPanggil_({action:'nomorDaftar',bulan:m},60000).then(function(j){if(!Array.isArray(j.baris))throw new Error('balasan server tidak sah');return j.baris;});
+  })).then(function(daftar){
+    if(seq!==_cekNomor.seq)return false;
+    var h=cekNomorOlah_([].concat.apply([],daftar));
+    _cekNomor.salah=h.salah;_cekNomor.tambah=h.tambah;_cekNomor.status='ok';_cekNomor.waktu=Date.now();gambar();return true;
+  }).catch(function(e){
+    if(seq!==_cekNomor.seq)return false;
+    _cekNomor.status='gagal';_cekNomor.galat=String((e&&e.message)||'gagal');gambar();return false;
+  });
+  return _cekNomor.janji;
+}
+// true = boleh membuat CSV. Sedang memuat: tunggu. Gagal dimuat: peringatan, lalu pembuat CSV yang memutuskan.
+function cekNomorBolehCsv_(){
+  if(cekNomorSiap_())return true;
+  if(_cekNomor.status==='gagal'&&_cekNomor.kunci===cekNomorKunci_())
+    return confirm('Hasil Cek Nomor terbaru GAGAL dimuat.\n\nKalau dilanjutkan, nomor yang sudah ditandai salah bisa ikut di CSV, dan nomor temuan agen belum masuk.\n\nTetap buat CSV?');
+  cekNomorMuat_();toast('Hasil Cek Nomor sedang dimuat, CSV belum dibuat. Tunggu statusnya termuat lalu tekan lagi.',6000);return false;
+}
+function cekNomorStatusHtml_(){
+  var st=_cekNomor.status,ulang=' <button type="button" class="btn btn-sec" id="cek-nomor-ulang" style="padding:2px 8px;font-size:11px">Muat ulang hasil Cek Nomor</button>';
+  if(st==='gagal')return'<div id="cek-nomor-status" style="font-size:12px;color:var(--red,#dc2626);margin-top:6px">Hasil Cek Nomor gagal dimuat ('+engEsc(_cekNomor.galat)+'). Nomor salah bisa masih tampil dan nomor temuan agen belum masuk; CSV masih bisa dibuat sesudah konfirmasi.'+ulang+'</div>';
+  if(st!=='ok')return'<div id="cek-nomor-status" style="font-size:12px;color:var(--tx2);margin-top:6px">Memuat hasil Cek Nomor… CSV bisa dibuat sesudah termuat.</div>';
+  return'<div id="cek-nomor-status" style="font-size:12px;color:var(--tx3);margin-top:6px">Hasil Cek Nomor ('+engEsc(cekNomorBulan_().join(', '))+') dipakai: nomor salah dibuang, nomor user ditambahkan.'+ulang+'</div>';
+}
+// Untuk satu outlet: buang nomor salah, tambahkan nomor user. src sejajar dengan daftar.
+function cekNomorTerapkan_(outletId,daftar,src){
+  var o=String(outletId||''),n=[],s=[];
+  daftar.forEach(function(p,i){if(!_cekNomor.salah[o+'|'+normPhone(p)]){n.push(p);s.push(src[i]||'');}});
+  (_cekNomor.tambah[o]||[]).forEach(function(p){if(n.map(normPhone).indexOf(p)<0){n.push(p);s.push('Cek Nomor');}});
+  return{nomor:n,sumber:s};
+}
 function buildExplodedRows(records){
   var rows=[];
   var _isSupRows=Auth.isSuperior();
@@ -5787,6 +5964,7 @@ function buildExplodedRows(records){
     var _viewOnly=isBulananViewOnly(r,_isSupRows);
     var alts=(r.phoneAlts&&r.phoneAlts.length)?r.phoneAlts:(r.phone?[normPhone(r.phone)]:[]);
     var srcs=(r.phoneAltsSrc&&r.phoneAltsSrc.length===alts.length)?r.phoneAltsSrc:[];
+    var _ck=cekNomorTerapkan_(r.outletId,alts,srcs);alts=_ck.nomor;srcs=_ck.sumber;
     var seen={};
     for(var j=0;j<alts.length;j++){
       var p=alts[j];
@@ -9871,6 +10049,7 @@ function blastFilteredRows(){
     if(row.record.response&&PAID_DETAILS.indexOf(row.record.response.detail)>=0)return false;
     return true;
   });
+  if(blastHideNeg){var _tp=tolakBlast_();allRows=allRows.filter(function(row){return!row.isDummy&&!row.isGcBlast&&!responSembunyi_(tolakRec_(row.record,_tp),blastRespFilter);});}
   if(blastSearch){
     var bs=blastSearch.toLowerCase();
     allRows=allRows.filter(function(row){
@@ -9964,6 +10143,7 @@ function tplPasangCari_(){
   tplSaring_();
 }
 function renderBlast(){
+  if(_cekNomor.status==='belum'||_cekNomor.kunci!==cekNomorKunci_())setTimeout(cekNomorMuat_,0);
   var isSup=Auth.isSuperior();
   var rows=blastFilteredRows();
   var tpls=Templates.getAll();
@@ -10112,6 +10292,8 @@ function renderBlast(){
     +'<button class="btn btn-sec" id="sel-all-blast-btn">Pilih Semua</button>'
     +'<button class="btn btn-sec" id="desel-all-blast-btn">Batal</button>'
     +'<label style="font-size:12px;color:var(--tx2);display:flex;align-items:center;gap:4px"><input type="checkbox" id="hide-paid-chk"'+(blastHidePaid?' checked':'')+'>Sembunyikan Lunas / Paid CRM / Self Onboard</label>'
+    +'<label style="font-size:12px;color:var(--tx2);display:flex;align-items:center;gap:4px"><input type="checkbox" id="hide-neg-chk"'+(blastHideNeg?' checked':'')+'>Sembunyikan respon negatif, nomor tidak valid, nomor sales/internal</label>'
+    +cekNomorStatusHtml_()
     +'</div></div>'
     // CLM-05 (operator 14 Jul): filter Termin/Bulan Expired. Available SEMUA (agen+leader). "Yg diblast
     // hari ini" dihandle dropdown Jadwal Blast di toolbar atas (WYSIWYG), bukan filter bulan.
@@ -13404,6 +13586,7 @@ function csvBagiBerkas_(putaran,perFile,sisip){
   return out;
 }
 function openCsvModal(){
+  if(!cekNomorBolehCsv_())return;
   var _nomorSeq=++_nomorCsvSeq; // Tahap 2: unduhan jendela lama dibatalkan
   var tplSel=document.getElementById('blast-tpl-sel');
   var tplId=tplSel?tplSel.value:'';
@@ -13442,7 +13625,8 @@ function openCsvModal(){
   // (csvSelectedIds) = key per-nomor (id_nomor); CSV = TEPAT nomor yg dipilih. Nomor internal/GC & dummy
   // nggak bisa dipilih (checkbox disabled) -> otomatis kekecuali. Kosong = warn (nggak ada silent dump).
   var allRows=buildExplodedRows(recs);
-  var selRows=allRows.filter(function(row){return csvSelectedIds.has(row.key)&&!row.viewOnly;}); // 19 Nov: Bulanan lewat H+2 (agen) nggak pernah masuk CSV, walau ada state seleksi stale
+  var _tp=blastHideNeg?tolakBlast_():{};
+  var selRows=allRows.filter(function(row){return csvSelectedIds.has(row.key)&&!row.viewOnly&&!(blastHideNeg&&responSembunyi_(tolakRec_(row.record,_tp),blastRespFilter));}); // 19 Nov: Bulanan lewat H+2 (agen) nggak pernah masuk CSV, walau ada state seleksi stale
   if(!selRows.length){
     toast('Belum ada nomor dipilih. Centang baris, atau klik "Pilih Semua" dulu.');
     return;
@@ -15614,6 +15798,7 @@ tabContent.addEventListener('click',function(e){
     toast(selRows.length+' nomor bersih dipilih'+((blastAgentFilter.length||blastTerminFilter.length||blastExpMonthFilter.length||blastHwczFilter.length||blastPaketFilter.length||blastRespFilter.length||blastLastBlastFilter.length||(tarikCp&&tarikCp!=='all')||blastSearch||blastHidePaid||blastExpHistFrom||blastExpHistTo)?' (sesuai filter aktif)':''));
   }
   else if(tgt.id==='desel-all-blast-btn'){csvSelectedIds.clear();renderBlast();}
+  else if(tgt.id==='cek-nomor-ulang'){_cekNomor.waktu=0;cekNomorMuat_();if(currentTab==='bau')renderBau();else renderBlast();}
   else if(tgt.id==='blast-exphist-clear'){blastExpHistFrom='';blastExpHistTo='';blastPage=0;renderBlast();}
   else if(tgt.id==='blast-prev'){if(blastPage>0){blastPage--;refreshBlastBody();}}
   else if(tgt.id==='blast-next'){blastPage++;refreshBlastBody();}
@@ -15725,6 +15910,7 @@ var MSEL_REFRESH={
   blastPaketFilter:function(){blastPage=0;refreshBlastBody();},
   blastRespFilter:function(){blastPage=0;refreshBlastBody();},
   blastLastBlastFilter:function(){blastPage=0;refreshBlastBody();},
+  bauTermin:bauGambarSaring_,bauPaket:bauGambarSaring_,bauHwcz:bauGambarSaring_,bauResp:bauGambarSaring_,bauAgen:bauGambarSaring_,
   invsumCat:function(){renderTab('invsummary');},invsumAgent:function(){renderTab('invsummary');},invsumStatusSel:function(){renderTab('invsummary');}
 };
 // CLM-11 Fase G6: Pilih semua / Kosongkan buat panel multi-select. selectAll=true -> centang semua
@@ -15812,6 +15998,7 @@ tabContent.addEventListener('change',function(e){
     });
   }
   if(tgt.id==='hide-paid-chk'){blastHidePaid=tgt.checked;blastPage=0;renderBlast();}
+  if(tgt.id==='hide-neg-chk'){blastHideNeg=tgt.checked;blastPage=0;renderBlast();}
   if(tgt.classList.contains('month27-gate-chk')){blast27Atur_([tgt.dataset.month],tgt.checked);return;}
   if(tgt.classList.contains('month-gate-chk')){
     BlastMonthGate.setReleased(tgt.dataset.month,tgt.checked);
