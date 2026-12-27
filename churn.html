@@ -3347,15 +3347,26 @@ function bauBatasAgenHtml_(x){
   var y=[[x.data,'tidak ada di data Anda (klik Sync dulu)'],[x.saklar,'belum dibuka leader'],[x.potensi,'potensi belum dibuka leader'],[x.bulanan,'bulanan belum dibuka leader untuk dikirim']].filter(function(a){return a[0];}).map(function(a){return a[0]+' '+a[1];});
   return y.length?'<div style="color:var(--tx2)">Pesan tidak ditampilkan: '+bauHtml_(y.join(', '))+'.</div>':'';
 }
+// Kolom label dikunci saat digeser: lebarnya tetap (menyempit di ponsel), tiap kolom mulai sesudah kolom di kirinya.
+function bauLapTabel_(d){
+  var lebar=d.label>1?['min(140px,22vw)','min(190px,28vw)']:['min(190px,40vw)'];
+  var garis='border-right:1px solid var(--bdr);border-bottom:1px solid var(--bdr);padding:3px 8px';
+  return'<table class="bau-lap-tbl" style="border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap">'
+    +d.baris.map(function(r,i){return'<tr>'+r.map(function(x,k){
+      var tebal=i===0?';font-weight:600':'';
+      if(k>=d.label)return'<td style="'+garis+';text-align:right'+tebal+'">'+bauHtml_(x)+'</td>';
+      var kiri=k===0?'0px':'calc('+lebar[0]+' + 17px)'; // 17px = padding 8+8 dan garis 1
+      return'<td class="bau-lap-kunci" style="'+garis+';position:sticky;left:'+kiri+';z-index:1;background:var(--sur2)'+tebal+'"><div style="width:'+lebar[k]+';white-space:normal;overflow-wrap:anywhere">'+bauHtml_(x)+'</div></td>';
+    }).join('')+'</tr>';}).join('')
+    +'</table>';
+}
 function bauLaporanHtml_(){
   var l=_bau.lap;if(!l)return'';
   return Object.keys(l.data).map(function(n){
     var d=l.data[n];
     if(d.error)return'<div class="card" style="padding:14px;margin-top:10px">'+bauHtml_(n)+': '+bauHtml_(d.error)+'</div>';
     return'<div class="ov-section"><div class="ov-section-title">'+(n==='DASH_HARIAN'?'Hasil harian':'Funnel')+' (sejak 10 Nov)</div>'
-      +'<div style="overflow:auto;max-height:60vh;border:1px solid var(--bdr);border-radius:var(--rs)"><table style="border-collapse:collapse;font-size:12px;white-space:nowrap">'
-      +d.baris.map(function(r,i){return'<tr>'+r.map(function(x,k){return'<td style="border:1px solid var(--bdr);padding:3px 8px'+(k<d.label?';position:sticky;left:0;background:var(--sur2)':';text-align:right')+(i===0?';font-weight:600':'')+'">'+bauHtml_(x)+'</td>';}).join('')+'</tr>';}).join('')
-      +'</table></div></div>';
+      +'<div style="overflow:auto;max-height:60vh;border:1px solid var(--bdr);border-radius:var(--rs)">'+bauLapTabel_(d)+'</div></div>';
   }).join('')+'<div style="font-size:11px;color:var(--tx3)">Angka diambil apa adanya dari Dashboard BAU. Kolom "Total Nov" masih mencakup 1–9 Nov.</div>';
 }
 function renderBau(){
