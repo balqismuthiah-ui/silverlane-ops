@@ -4062,7 +4062,7 @@ function y27WriteBlocked_(d,r){
   return true;
 }
 // 27 Okt (paket Jan27, temuan 5): ganti tahun = seleksi dan filter Worksheet dikosongkan (aksi massal tidak boleh bekerja pada kasus tahun lain yang tersembunyi).
-function wsResetOnYearSwitch_(){wsSelectedIds.clear();if(typeof updateWsBulkBar==='function')updateWsBulkBar();wsSearch='';wsAgentFilter=[];wsPayment=[];wsMonthFilter=[];wsTerminFilter=[];wsHwczFilter=[];wsPaketFilter=[];wsRespFilter=[];wsExpStart='';wsExpEnd='';wsPage=0;}
+function wsResetOnYearSwitch_(){wsSelectedIds.clear();wsTiketFilter='';if(typeof updateWsBulkBar==='function')updateWsBulkBar();wsSearch='';wsAgentFilter=[];wsPayment=[];wsMonthFilter=[];wsTerminFilter=[];wsHwczFilter=[];wsPaketFilter=[];wsRespFilter=[];wsExpStart='';wsExpEnd='';wsPage=0;}
 function y27ToolbarHtml_(sel,id){
   if(!y27Visible_())return'';
   var d0=Store.get(),n=y27Recs_(d0).length,jendela=y27PakaiJendela_()?y27Jendela_():null;
@@ -8957,6 +8957,100 @@ function wsHistMonth(r){
 function wsPeriodeKey_(r){var m=wsHistMonth(r);return m&&isY27Rec_(r)?m+'27':m;}
 function wsPeriodeUrut_(k){return(k.length>3?12:0)+MONTH_KEYS.indexOf(k.slice(0,3));}
 function wsPeriodeLabel_(k){return k.slice(0,3)+' '+(k.length>3?'27':'26');}
+// ── Tiket request (RPML/RPMA/RPS, sejak 1 Okt 2026). Hanya dibaca dari server (bauTiket); tidak menulis apa pun. Selain leader: hanya outlet miliknya.
+var _tiket={peta:null,at:0,muat:false,galat:'',gagalAt:0},wsTiketFilter='',respTiketFilter='';
+function tiketMuat_(){
+  if(_tiket.muat||!Auth.isLoggedIn())return;
+  var t=Date.now();
+  if(_tiket.peta&&t-_tiket.at<15*60000)return;
+  if(_tiket.gagalAt&&t-_tiket.gagalAt<5*60000)return;
+  _tiket.muat=true;
+  bauPanggil_({action:'bauTiket'}).then(function(j){
+    if(!Array.isArray(j.tiket))throw new Error('balasan server tidak sah');
+    var p=Object.create(null);
+    j.tiket.forEach(function(x){var e=String(x.e||'').trim().toLowerCase();if(e)(p[e]||(p[e]=[])).push(x);});
+    _tiket={peta:p,at:Date.now(),muat:false,galat:'',gagalAt:0};
+    tiketSegarkan_();
+  }).catch(function(e){_tiket.muat=false;_tiket.galat=String((e&&e.message)||e).slice(0,80);_tiket.gagalAt=Date.now();tiketSegarkan_();});
+}
+function tiketBoleh_(r){return Auth.isSuperior()||r.assignedAgent===Auth.getActive();}
+function tiketUrut_(a){return a.sort(function(x,y){return String(y.t).localeCompare(String(x.t));});}
+function tiketUntuk_(r){
+  var p=_tiket.peta;if(!p)return[];
+  var a=String(r.email||'').trim().toLowerCase(),b=String(r.emailUser||'').trim().toLowerCase();
+  var out=(a&&p[a]?p[a]:[]).concat(b&&b!==a&&p[b]?p[b]:[]);
+  return tiketUrut_(out);
+}
+// Hari (WIB) terakhir respons diperbarui; '' = tidak diketahui.
+function tiketHariUbah_(resp){
+  var m=0;[resp.updatedAt,resp.editAt].forEach(function(v){var t=Date.parse(v||'');if(!isNaN(t)&&t>m)m=t;});
+  return m?new Date(m+7*3600000).toISOString().slice(0,10):'';
+}
+// Satu baris per outlet bertiket: kasus pertama yang expired-nya pada/sesudah tanggal tiket terbaru; bila tidak ada, kasus terakhir.
+// 'rapi' = ada kasus outlet itu yang Summary-nya terisi dan diperbarui pada/sesudah tanggal tiket terbaru.
+function tiketPeta_(d){
+  var out=Object.create(null);if(!_tiket.peta)return out;
+  var semua=(d.records||[]).concat(y27Visible_()?y27Recs_(d):[]),kel=Object.create(null),kena=Object.create(null),peta=_tiket.peta;
+  var sup=Auth.isSuperior(),me=Auth.getActive(),punya=[];
+  var cocok=function(e){return!!e&&!!peta[String(e).trim().toLowerCase()];};
+  // Dua lintasan: kumpulan per outlet hanya dibuat untuk outlet yang memang punya tiket (puluhan ribu record).
+  for(var i=0;i<semua.length;i++){
+    var r=semua[i];if(!sup&&r.assignedAgent!==me)continue;
+    punya.push(r);
+    if(cocok(r.email)||cocok(r.emailUser))kena[r.outletId||r.id]=1;
+  }
+  for(var j=0;j<punya.length;j++){var k=punya[j].outletId||punya[j].id;if(kena[k])(kel[k]||(kel[k]=[])).push(punya[j]);}
+  Object.keys(kel).forEach(function(k){
+    var rs=kel[k],ada={},tk=[];
+    rs.forEach(function(r){tiketUntuk_(r).forEach(function(x){var id=x.e+'|'+x.j+'|'+x.t+'|'+x.a;if(!ada[id]){ada[id]=1;tk.push(x);}});});
+    if(!tk.length)return;
+    tiketUrut_(tk);
+    var T=tk[0].t,depan=null,akhir=null,rapi=false;
+    rs.forEach(function(r){
+      var h=String(r.expiredDateHistorical||'');
+      if(h>=T&&(!depan||h<String(depan.expiredDateHistorical||'')))depan=r;
+      if(!akhir||h>String(akhir.expiredDateHistorical||''))akhir=r;
+      var p=r.response||{};
+      if((p.summary||p.category)&&tiketHariUbah_(p)>=T)rapi=true;
+    });
+    out[(depan||akhir).id]={tiket:tk,rapi:rapi};
+  });
+  return out;
+}
+function tiketSaring_(pool,d,pilih){
+  if(!pilih)return pool;
+  var tp=tiketPeta_(d);
+  return pool.filter(function(r){var x=tp[r.id];return!!x&&(pilih==='ada'||(pilih==='sudah')===x.rapi);});
+}
+function tiketTgl_(t){var p=String(t).split('-');return p.length===3?(+p[2])+' '+MONTH_KEYS[+p[1]-1]+' '+p[0].slice(2):String(t);}
+function tiketLabel_(x){
+  if(!x)return'';
+  var a=x.tiket[0],al=String(a.a||'');
+  return'<div style="margin-top:3px;font-size:10px;line-height:1.35" title="'+engEsc(x.tiket.map(function(t){return t.j+' '+tiketTgl_(t.t)+': '+(t.a||'-');}).join(' | '))+'">'
+    +'<span class="badge badge-yel" style="font-size:10px">🎫 '+engEsc(a.j)+' '+tiketTgl_(a.t)+(x.tiket.length>1?' +'+(x.tiket.length-1):'')+'</span>'
+    +(al?' <span style="color:var(--tx2)">'+engEsc(al.length>40?al.slice(0,40)+'…':al)+'</span>':'')
+    +(x.rapi?'':' <span style="color:var(--red);font-weight:600">belum dirapikan</span>')+'</div>';
+}
+function tiketKet_(){return _tiket.peta?'':(_tiket.galat?'⚠ daftar tiket gagal dimuat':'⏳ memuat daftar tiket…');}
+function tiketPilihHtml_(id,v){
+  return'<select id="'+id+'" style="padding:6px 8px;font-size:12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg2);color:var(--tx)">'
+    +[['','Tiket request: semua'],['ada','Ada tiket request'],['belum','Tiket: belum dirapikan'],['sudah','Tiket: sudah dirapikan']].map(function(o){return'<option value="'+o[0]+'"'+(v===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')
+    +'</select><span id="tiket-ket" style="font-size:11px;color:var(--tx3);align-self:center">'+tiketKet_()+'</span>';
+}
+function tiketDetailIsi_(r){
+  if(!r||!tiketBoleh_(r))return'';
+  var l=tiketUntuk_(r);if(!l.length)return'';
+  return'<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bdr)"><div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">🎫 Tiket request</div>'
+    +l.map(function(t){return'<div style="font-size:12px;padding:3px 0;border-bottom:1px dashed var(--bdr)"><strong>'+engEsc(t.j)+'</strong> · '+tiketTgl_(t.t)+' · '+engEsc(t.a||'(tanpa alasan)')+'</div>';}).join('')+'</div>';
+}
+function tiketSegarkan_(){
+  var k=document.getElementById('tiket-ket');if(k)k.textContent=tiketKet_();
+  var d=Store.get();
+  if(currentTab==='worksheet'){var tb=document.getElementById('ws-tbody');if(tb)tb.innerHTML=wsRows(d,Auth.getActive(),Auth.isSuperior());}
+  else if(currentTab==='response')renderResponseResults();
+  var el=document.getElementById('detail-tiket');
+  if(el)el.innerHTML=tiketDetailIsi_(findRec_(d,el.getAttribute('data-id')));
+}
 function wsFilteredRecs(d,me,isSup){
   return wsJenisSaring_(wsFilteredDasar_(d,me,isSup));
 }
@@ -8995,6 +9089,7 @@ function wsFilteredDasar_(d,me,isSup){
       return true;
     });
   }
+  pool=tiketSaring_(pool,d,wsTiketFilter);
   if(!wsSearch)return pool;
   var s=wsSearch.toLowerCase();
   // CLM-05 UX fix (operator 13 Jul): guard toLowerCase -- ADA record dgn id/outletName null di pool
@@ -9036,6 +9131,7 @@ function wsRows(d,me,isSup){
   var totalPages=Math.max(1,Math.ceil(recs.length/PAGE_SIZE));
   wsPage=Math.min(wsPage,totalPages-1);
   var paged=recs.slice(wsPage*PAGE_SIZE,(wsPage+1)*PAGE_SIZE);
+  var _tp=tiketPeta_(d);
   return paged.map(function(r){
     var canSeePhone=(Auth.getActive()===r.assignedAgent)||isSup||phoneIsGcFlagged(r);
     var isGC=!!gcFlagMap[r.phone]; // CLM-09: sheet-backed
@@ -9051,7 +9147,7 @@ function wsRows(d,me,isSup){
     return'<tr>'
       +'<td><input type="checkbox" class="ws-chk" data-id="'+r.id+'" '+chk+'></td>'
       +'<td>'+r.id+'</td>'
-      +'<td>'+r.outletName+(isGC?'<br>'+gcWatchlistBadge(r.phone):'')+'</td>'
+      +'<td>'+r.outletName+(isGC?'<br>'+gcWatchlistBadge(r.phone):'')+tiketLabel_(_tp[r.id])+'</td>'
       +'<td>'+terminBadge(r.termin)+'</td>'
       +'<td>'+plainTextOrDash_(r.hwcz)+'</td>'
       +'<td>'+plainTextOrDash_(r.packageTier)+'</td>'
@@ -9131,6 +9227,7 @@ function renderWorksheet(){
     +'<input class="fsearch" type="search" id="ws-search" placeholder="🔍 Cari nama / ID outlet / email / HP..." value="'+wsSearch+'">'
     +(agentFilter||'')
     +y27ToolbarHtml_(wsYear,'ws-year-sel')
+    +tiketPilihHtml_('ws-tiket-sel',wsTiketFilter)
     +payFilter
     +monthFilterHtml
     +terminFilterHtml
@@ -9162,6 +9259,7 @@ function renderWorksheet(){
     +'</table></div></div>';
 
   updateWsBulkBar();
+  tiketMuat_();
 }
 
 // ── TAB: INVOICE TRACKER (CLM-10 §1) ────────────────────────────────────────
@@ -10071,7 +10169,7 @@ function renderResponseResults(){
   if(!el)return;
   // CLM-08 (e): respCatFilter/respAgentFilter sekarang Array -- WAJIB cek .length, bukan truthy
   // langsung (array kosong `[]` tetap truthy di JS, beda kelakuan sama string kosong `''` lama).
-  var hasFilter=respSearch||respCatFilter.length||respAgentFilter.length||respUpsellFilter.length;
+  var hasFilter=respSearch||respCatFilter.length||respAgentFilter.length||respUpsellFilter.length||respTiketFilter;
   if(!hasFilter){
     el.innerHTML='<div class="empty" style="padding:48px 20px">🔍 Ketik nama atau ID outlet untuk mencari, atau pilih filter di atas</div>';
     return;
@@ -10095,6 +10193,8 @@ function renderResponseResults(){
     }
     return true;
   });
+  filtered=tiketSaring_(filtered,d,respTiketFilter);
+  var _tp=tiketPeta_(d);
   // 4 Agu (operator, revisi): sort key ganti ke Expired Date HISTORICAL (bukan expiryDate/"latest")
   // -- format 'YYYY-MM-DD' (localDateStr), lexicographic compare = chronological compare.
   filtered.sort(function(a,b){return String(b.expiredDateHistorical||'').localeCompare(String(a.expiredDateHistorical||''));});
@@ -10119,7 +10219,7 @@ function renderResponseResults(){
     if(updPhone){updPhoneDisp=canSeePhone?'<span class="phone-full">'+updPhone+'</span>':'<span class="phone-mask">'+maskPhone(updPhone)+'</span>';}
     return'<tr>'
       +'<td>'+r.id+'</td>'
-      +'<td>'+r.outletName+'</td>'
+      +'<td>'+r.outletName+tiketLabel_(_tp[r.id])+'</td>'
       +'<td>'+fmtDate(r.expiryDate)+'</td>'
       // 4 Agu (operator, revisi): 5 kolom balik ditampilin di depan (sempet cuma di modal) --
       // Exp (Historical) [sort key], Termin, Kategori Merchant (kolom Z, Multi/Single), Kategori
@@ -10162,12 +10262,14 @@ function renderResponse(){
     '<div class="frow">'
     +'<input class="fsearch" type="search" id="resp-search" placeholder="🔍 Cari nama / ID outlet / email / HP..." value="'+respSearch+'">'
     +y27ToolbarHtml_(respYear,'resp-year-sel')
+    +tiketPilihHtml_('resp-tiket-sel',respTiketFilter)
     +renderMultiSelect('respCatFilter','Status',catOptsArr,respCatFilter)
     +renderMultiSelect('respAgentFilter','Agen',agentOptsArr,respAgentFilter)
     +renderMultiSelect('respUpsellFilter','Klaim Upsell',upsellOptsArr,respUpsellFilter)
     +'</div>'
     +'<div id="resp-results"></div>';
   renderResponseResults();
+  tiketMuat_();
 }
 
 // ── TAB: BLAST WABA ────────────────────────────────────────────────────────
@@ -13103,6 +13205,8 @@ function openDetail(id){
         }).join('')
         +'</div>'
       :'');
+  document.getElementById('detail-body').insertAdjacentHTML('beforeend','<div id="detail-tiket" data-id="'+engEsc(r.id)+'">'+tiketDetailIsi_(r)+'</div>');
+  tiketMuat_();
   openModal('detail-modal');
   nomorLihatMuat_(r);
   lihatNomorStop_();
@@ -15742,11 +15846,13 @@ function syncResponsesOnly(opts){
       // di bawah nggak pernah bisa "menghapus" nilai lama (kasus Innotex 36291146338).
       var cleanedBy=String(row['Last Edit By']||staff||'');
       if(!sum&&!ket&&/^Sistem \(Cleanup/.test(cleanedBy)){
-        resp.category=null;resp.detail=null;resp.summary=null;resp.note=null;resp.evidenceLink=null;
+        resp.category=null;resp.detail=null;resp.summary=null;resp.note=null;resp.evidenceLink=null;resp.editAt=null;
         resp.updatedBy=cleanedBy;
       }else{
       if(ket)resp.detail=ket;
       if(sum)resp.summary=sum;
+      var _te=String(row['Last Edit At']||row['Tgl Response']||'').trim();
+      if((sum||ket)&&_te&&!isNaN(Date.parse(_te)))resp.editAt=_te;
       var mappedCat=mapSummaryToCategory(sum);
       if(mappedCat)resp.category=mappedCat;
       if(note)resp.note=note;
@@ -16223,8 +16329,10 @@ tabContent.addEventListener('change',function(e){
   if(tgt.classList&&tgt.classList.contains('rn-chk')){rnToggleChk_(tgt);return;}
   if(tgt.id==='rn-chk-all'){rnToggleAll_(tgt.checked);return;}
   if(tgt.id==='master-year-sel'){mYear=y27PilihTahun_(tgt.value);mResetOnYearSwitch_();renderTab('master');return;}
+  if(tgt.id==='ws-tiket-sel'){wsTiketFilter=tgt.value;wsSelectedIds.clear();refreshWsBody();return;}
+  if(tgt.id==='resp-tiket-sel'){respTiketFilter=tgt.value;refreshRespResults();return;}
   if(tgt.id==='ws-year-sel'){wsYear=y27PilihTahun_(tgt.value);wsResetOnYearSwitch_();renderTab('worksheet');return;} // 26 Okt: pemilih tahun Worksheet
-  if(tgt.id==='resp-year-sel'){respYear=y27PilihTahun_(tgt.value);respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respPage=0;renderTab('response');return;}
+  if(tgt.id==='resp-year-sel'){respYear=y27PilihTahun_(tgt.value);respSearch='';respCatFilter=[];respAgentFilter=[];respUpsellFilter=[];respTiketFilter='';respPage=0;renderTab('response');return;}
   if(tgt.id==='m-exp-start'){mExpStart=tgt.value;refreshMasterBody();return;}
   if(tgt.id==='m-exp-end'){mExpEnd=tgt.value;refreshMasterBody();return;}
   if(tgt.id==='ws-exp-start'){wsExpStart=tgt.value;refreshWsBody();return;}
