@@ -1489,9 +1489,16 @@ function computeHardwareEvidenceApprovedCount(recs,agentName){
 // sendiri SELALU exists-check (billing>0 ATAU evidence>0), TIDAK PERNAH dijumlah/dikurangi/dibanding.
 // Jadi urutan kejadian (evidence duluan vs billing duluan, atau DUA-DUANYA ada bareng) nggak pernah
 // nge-cancel atau nambah 'achieved' -- begitu true, TETAP true apa pun kombinasi bukti berikutnya.
+// 28 Des (operator: Hardware 2027 ikut dihitung): baris yang klaim Hardware-nya dihitung untuk periode ini.
+// Periode 2027: klaim menurut BULAN KLAIM (kasus 2026 dan 2027). Desember 2026: seperti biasa + klaim kasus Jan27.
+function hwKlaimRecs_(period,recs){
+  var bulan=MONTH_KEYS.indexOf(period)>=0?claimStr_(period):'';
+  if(y27Blank_(period))return y27KlaimRecs_(Store.get().records||[],'hardware',bulan).filter(function(r){var u=r.upsell&&r.upsell.hardware;return!!u&&u.claimMonth===bulan;});
+  return bulan==='Desember 2026'?(recs||[]).concat(y27KlaimDes_('hardware')):(recs||[]);
+}
 function computeHardwareTabletGate(period,recs,agentName){
   var billing=computeTabletBillingCount(period,agentName);
-  var evidenceCount=y27Blank_(period)?0:computeHardwareEvidenceApprovedCount(recs,agentName);
+  var evidenceCount=computeHardwareEvidenceApprovedCount(hwKlaimRecs_(period,recs),agentName);
   var achieved=billing.actual>0||evidenceCount>0;
   var source=(billing.actual>0&&evidenceCount>0)?'both':(billing.actual>0?'billing':(evidenceCount>0?'evidence':'none'));
   return{achieved:achieved,billingCount:billing.actual,evidenceCount:evidenceCount,source:source,synced:billing.synced};
@@ -2156,7 +2163,7 @@ function computeBundleAchievement(bundleKey,period,recs,agentName){
         outlets[oid]=true;
       });
     }
-    (y27Blank_(period)?[]:(recs||[])).forEach(function(r){
+    hwKlaimRecs_(period,recs).forEach(function(r){
       if(upsellApprovedCount(r,'hardware',agentName)<=0)return;
       var base=(r.outletId!=null&&String(r.outletId).trim()!=='')?r.outletId:r.id;
       var key=(base!=null&&String(base).trim()!=='')?('o:'+base):('e:'+(seq++));
@@ -3989,9 +3996,10 @@ function y27Pandang_(d,thn){
 function y27PilihTahun_(v){return v==='26'||v==='27'?v:'all';}
 function wsSrcRecs_(d){return y27Pandang_(d,wsYear);}
 function y27Hm_(ts){if(!ts)return'—';var x=new Date(ts);return String(x.getHours()).padStart(2,'0')+':'+String(x.getMinutes()).padStart(2,'0');}
-// Klaim upsell kasus 2027 (24 Des). Sebelum 1 Jan 00:00 WIB ditutup: bulan klaim = bulan simpan, sehingga klaim akan tercatat Desember 2026.
+// Klaim upsell kasus 2027. Bulan klaim = bulan simpan. 28 Des (putusan operator): kasus Jan27 boleh diklaim sebelum 1 Jan dan
+// tercatat Desember 2026; Feb27 ke atas tetap baru dibuka 1 Jan 00:00 WIB.
 function y27KlaimDibuka_(){return wibNow_().year>=2027;}
-function y27KlaimTutup_(r){return isY27Rec_(r)&&!y27KlaimDibuka_();}
+function y27KlaimTutup_(r){return isY27Rec_(r)&&!y27KlaimDibuka_()&&String(r.bulan)!=='Jan27';}
 var _y27Terbang={};
 function y27KasusKlaim_(p){
   if(!p||p.action!=='writeUpsell')return null;
@@ -6718,9 +6726,33 @@ function y27Src_(recs,monthKey,pemilik){
   if(pemilik)p=p.filter(function(r){return r.assignedAgent===pemilik;});
   return p.length?recs.concat(p):recs;
 }
-// Klaim Maps/Play Store kasus 2027, hanya untuk bulan klaim 2027 ke atas (klaim yang disetujui Des 2026 dihitung manual).
+// Baris Jan27 yang ikut hitungan klaim Desember 2026. Baris 2026 tidak pernah dibuang; satu outlet satu klaim:
+// baris Jan27 dilewati bila outlet itu (atau link buktinya) sudah dipakai klaim 2026 yang approved, atau (bila Jan27 belum approved) klaim 2026 apa pun.
+function y27KlaimDes_(platform,semua){
+  if(!y27Visible_())return[];
+  var d=Store.get(),des='Desember 2026';
+  var kunci=function(r){var u=r.upsell[platform],o=engNpsOutletKey_(r.outletId||r.id),b=String(u.evidence||'').trim();return[o+'|'+des,b?o+'|bukti|'+b:''];};
+  var ok={},apa={};
+  (d.records||[]).forEach(function(r){
+    var u=r.upsell&&r.upsell[platform];if(!u)return;
+    var m=String(u.claimMonth||''),k=kunci(r),diDes=m===des;
+    // bukti yang sudah terhitung di bulan lama juga tidak boleh dipakai lagi
+    if(k[1]&&u.status==='approved'){ok[k[1]]=1;apa[k[1]]=1;}
+    if(diDes){apa[k[0]]=1;if(k[1])apa[k[1]]=1;if(u.status==='approved')ok[k[0]]=1;}
+  });
+  var calon=y27Recs_(d).filter(function(r){var u=r.upsell&&r.upsell[platform];return!!u&&String(u.claimMonth||'')===des&&(u.status==='approved'||!!semua);});
+  calon.sort(function(a,b){var u=a.upsell[platform],v=b.upsell[platform];return((v.status==='approved')-(u.status==='approved'))||((Number(v.count)||0)-(Number(u.count)||0))||(waktu_(u.submittedAt)-waktu_(v.submittedAt))||teksUrut_(a.id,b.id);});
+  var pakai={};
+  return calon.filter(function(r){
+    var peta=r.upsell[platform].status==='approved'?ok:apa,k=kunci(r);
+    if(peta[k[0]]||pakai[k[0]]||(k[1]&&(peta[k[1]]||pakai[k[1]])))return false;
+    pakai[k[0]]=1;if(k[1])pakai[k[1]]=1;return true;
+  });
+}
+// Klaim kasus 2027 pada bulan klaim Desember 2026 (lihat y27KlaimDes_) dan bulan klaim 2027 ke atas.
 // Anti-dobel sama seperti NPS: outlet yang sama pada bulan klaim yang sama, atau bukti yang sama, pada platform yang sama.
 function y27KlaimRecs_(recs,platform,monthStr,semua){
+  if(String(monthStr)==='Desember 2026'){var t=y27KlaimDes_(platform,semua);return t.length?recs.concat(t):recs;}
   if(!(Number(String(monthStr||'').split(' ')[1])>=2027))return recs;
   var p=y27Visible_()?y27Recs_(Store.get()).filter(function(r){var u=r.upsell&&r.upsell[platform];return!!u&&(u.status==='approved'||(!!semua&&u.claimMonth===monthStr));}):[];
   // Satu outlet satu klaim (semua kasus, 2026 maupun 2027): approved dulu, lalu jumlah rating terbesar, lalu yang lebih dulu diajukan. Jumlah dalam satu klaim tidak diubah.
@@ -6745,8 +6777,8 @@ function satuPerOutlet_(list,klaim,banding){
   return kalah.size?list.filter(function(r){return!kalah.has(r);}):list;
 }
 // Redaksi banner = konstanta; FINAL disetujui operator sebelum push. Tidak boleh mengklaim lebih dari yang terbukti: hanya angka berbasis kohor yang dikosongkan; sumber bulanan (Upsell/Financials) belum dibedakan per tahun (D4).
-var Y27_BLANK_BANNER_TEXT_='Angka 2027 dihitung dari data yang sudah disinkron di browser ini. Belum dihitung: MRR, paket, target attach rate, dan Klopos. Klaim Hardware dihitung manual.';
-var Y27_SNAP_BANNER_TEXT_='Angka 2027 di snapshot ini beku sejak disimpan. MRR tidak dihitung (kolom MRR "—", bukan 0); paket, target attach rate, dan Hardware juga tidak dihitung. Klaim Hardware dihitung manual.';
+var Y27_BLANK_BANNER_TEXT_='Angka 2027 dihitung dari data yang sudah disinkron di browser ini. Belum dihitung: MRR, paket, target attach rate, dan Klopos.';
+var Y27_SNAP_BANNER_TEXT_='Angka 2027 di snapshot ini beku sejak disimpan. MRR tidak dihitung (kolom MRR "—", bukan 0); paket dan target attach rate juga tidak dihitung.';
 // D4 (putusan Ubay 29 Nov): teks pengganti 'Belum ada data - klik Sync Upsell Tim' untuk bulan 2027 (redaksi final disetujui operator).
 function noUtDataText_(monthKey){
   return 'Belum ada data — klik "📥 Sync Upsell Tim" di tab Master (pilih bulan '+monthKey+' dulu)';
@@ -6911,7 +6943,7 @@ function perfSnapshotUI(lockFinal){
     :('KUNCI FINAL '+period+' '+String(claimYearOf_(period)).slice(2)+'?\n\nSetelah dikunci, snapshot final tidak ditimpa lagi (koreksi hanya lewat langkah khusus). Angka diambil dari data saat ini.');
   if(lockFinal){var _chk=perfStoreReadyForFinal_(period);if(!_chk.ok)msg+='\n\nPERINGATAN: '+_chk.why+'. Server akan MENOLAK mengunci final dari data seperti ini; sync penuh dulu.';}
   if(missing)msg+='\n\nPERINGATAN: data renewal/upsell '+period+' belum ter-sync di browser ini — kolom revenue/ARPU/MRR akan kosong. Sync bulan itu dulu di Master & Assign kalau mau lengkap. Tetap lanjut?';
-  if(lockFinal&&y27Blank_(period))msg+='\n\nMRR 2027 TIDAK dihitung di rapor ini (begitu juga Hardware) dan tidak bisa ditambahkan sesudah dikunci.';
+  if(lockFinal&&y27Blank_(period))msg+='\n\nMRR 2027 TIDAK dihitung di rapor ini dan tidak bisa ditambahkan sesudah dikunci.';
   var catF=lockFinal?perfFinalCatatan_(period):'';
   if(catF)msg+='\n\nCATATAN yang ikut tersimpan pada final ini:\n'+catF;
   if(!confirm(msg))return;
@@ -8342,6 +8374,7 @@ function renderOverview(){
       // Tahun" Indonesia, mis. "September 2026", field independen -- lihat Phase 1 Step 1/gas_claim_
       // month_shared.gs). Precompute 1x dari ratingNpsAllRows() (bukan re-filter per baris bulan).
       var rnAllMonthly=ratingNpsAllRows().concat(npsY27Tambahan_().map(function(r){return{type:'nps',status:'Approved',claimMonth:r.nps.claimMonth||'',agentName:r.nps.agentCredit||r.assignedAgent||''};}));
+      UPSELL_PLATFORMS.forEach(function(p){y27KlaimDes_(p.key).forEach(function(r){rnAllMonthly.push({type:'rating',status:'Approved',claimMonth:'Desember 2026',agentName:r.upsell[p.key].agentCredit||r.assignedAgent||''});});});
       var ratingApprByMonth={},npsApprByMonth={};
       rnAllMonthly.forEach(function(x){
         if(x.status!=='Approved'||!x.claimMonth)return;
@@ -9188,9 +9221,7 @@ function invFilteredRows(enriched,me,isSup){
   // CLM-11 A4: filter Bulan + rentang tanggal by createdDate -- dimensi independen dari invDay.
   if(invBulanFilter.length)pool=pool.filter(function(r){
     if(!r.createdDate)return false;
-    var dt=new Date(r.createdDate);
-    if(isNaN(dt.getTime()))return false;
-    return invBulanFilter.indexOf(MONTH_KEYS[dt.getMonth()])>=0;
+    return invBulanFilter.indexOf(invBulanKunci_(r.createdDate))>=0;
   });
   if(invStartDate||invEndDate)pool=pool.filter(function(r){
     if(!r.createdDate)return false;
@@ -9274,6 +9305,11 @@ function refreshInvoiceBody(){
   var mc=document.getElementById('inv-metrics');
   if(mc)mc.innerHTML=invMetricCardsHtml(computeInvoiceMetrics(invFilteredRows(enriched,me,isSup),invDay||localDateStr(new Date())));
 }
+function invBulanKunci_(v){var t=new Date(v);return v&&!isNaN(t.getTime())?t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0'):'';}
+function invBulanOpsi_(rows){
+  var ada={};(rows||[]).forEach(function(r){var k=invBulanKunci_(r.createdDate);if(k)ada[k]=1;});
+  return Object.keys(ada).sort().map(function(k){return{value:k,label:MONTH_KEYS[+k.slice(5)-1]+' '+k.slice(2,4)};});
+}
 function renderInvoiceTracker(){
   var me=Auth.getActive();
   var isSup=Auth.isSuperior();
@@ -9296,9 +9332,9 @@ function renderInvoiceTracker(){
     var creatorOpts=Object.keys(creatorSet).sort().map(function(c){return{value:c,label:c};});
     creatorFilterHtml=renderMultiSelect('invCreatorFilter','Pembuat',creatorOpts,invCreatorFilter);
   }
-  // CLM-11 A4: filter Bulan (by createdDate) -- opsi diambil dari MONTH_KEYS statis (bukan cohortMonths
-  // records KLOPOS, ini dataset Invoice Tracker terpisah), + filter Start/End Date custom range.
-  var bulanFilterHtml=renderMultiSelect('invBulanFilter','Bulan (Dibuat)',MONTH_KEYS.map(function(m){return{value:m,label:m+' 26'};}),invBulanFilter);
+  // CLM-11 A4: filter Bulan (by createdDate) + filter Start/End Date custom range.
+  // 28 Des: opsi = bulan+tahun yang ada di data invoice (Des 26 dan Des 27 tidak boleh tercampur).
+  var bulanFilterHtml=renderMultiSelect('invBulanFilter','Bulan (Dibuat)',invBulanOpsi_(d.data),invBulanFilter);
   // 30 Jul: filter Deal TC -- leader-only (kolomnya sendiri juga leader-only).
   var tcFilterHtml=isSup?renderMultiSelect('invTcFilter','Deal TC',[{value:'yes',label:'Ya'},{value:'no',label:'Tidak'}],invTcFilter):'';
 
@@ -13167,8 +13203,9 @@ function openResp(id){
     +'<textarea id="resp-note" rows="2">'+(resp.note||'')+'</textarea>'
     +'<div class="sep"></div>'
     +'<div style="font-weight:700;font-size:13px;color:var(--tx);margin-bottom:8px">⭐ Klaim Upselling (Maps / PlayStore)</div>'
+    +(isY27Rec_(r)&&!y27KlaimDibuka_()&&!y27KlaimTutup_(r)?'<div style="font-size:12px;color:var(--tx2);margin:0 0 10px">Klaim yang disimpan sekarang dihitung <strong>Desember 2026</strong>. Harus disetujui leader sebelum 2 Jan 23:59.</div>':'')
     +(y27KlaimTutup_(r)
-      ?'<div style="font-size:12px;color:var(--tx3);margin:0 0 10px">Klaim kasus 2027 baru bisa diisi mulai 1 Januari 2027 (WIB).</div>' // 27 Okt (paket Jan27, temuan 2): tidak ada bidang upsell -> saveResp melewatinya (guard countEl)
+      ?'<div style="font-size:12px;color:var(--tx3);margin:0 0 10px">Klaim outlet Februari 2027 ke atas baru bisa diisi mulai 1 Januari 2027 (WIB).</div>' // 27 Okt (paket Jan27, temuan 2): tidak ada bidang upsell -> saveResp melewatinya (guard countEl)
       :UPSELL_PLATFORMS.map(function(p){return buildUpsellFieldset(p,r.upsell&&r.upsell[p.key],isSup);}).join(''))
     +'<label>Evidence ajakan isi NPS <span style="color:var(--tx3);font-weight:400">— tersimpan bareng tombol Simpan</span></label>'
     +'<input type="text" id="resp-nps-evidence" value="'+(nps.evidence||'')+'" placeholder="https://..."'+(f6NpsLocked_(r,isSup)?' readonly':'')+'>'
