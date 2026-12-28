@@ -2748,7 +2748,8 @@ const FIELD_OPTIONS=[
   {v:'id',l:'ID Outlet'},{v:'phone',l:'Nomor HP Utama'},{v:'custom',l:'(Manual)'},
   // Hanya terisi dari tab Program BAU; Blast WABA biasa menolak template yang memakainya.
   {v:'bauTagihan',l:'BAU: Jumlah Tagihan'},{v:'bauBulan',l:'BAU: Jumlah Bulan / Durasi'},{v:'bauVa',l:'BAU: Nomor VA'},
-  {v:'bauDiskon',l:'BAU: Diskon (%)'},{v:'bauHargaNormal',l:'BAU: Harga Normal'},{v:'bauHargaDiskon',l:'BAU: Harga Diskon'},{v:'bauHargaBom',l:'BAU: Harga Diskon BOM'},{v:'bauNoInvoice',l:'BAU: No Invoice (terisi hanya sesudah bayar)'}
+  {v:'bauDiskon',l:'BAU: Diskon (%)'},{v:'bauHargaNormal',l:'BAU: Harga Normal'},{v:'bauHargaDiskon',l:'BAU: Harga Diskon'},{v:'bauHargaBom',l:'BAU: Harga Diskon BOM'},{v:'bauNoInvoice',l:'BAU: No Invoice (terisi hanya sesudah bayar)'},
+  {v:'bauTglHapus',l:'BAU: Tanggal Akun Dihapus (expired + 60 hari)'}
 ];
 
 var PAYMENT_STATUS={
@@ -3046,12 +3047,19 @@ function bauAturMuat_(){
     if(currentTab==='bau')renderBau();
   }).catch(function(){_bau.aturMuat=false;_bau.aturGalat=true;if(currentTab==='bau')renderBau();});
 }
+// Beda dari yang tersimpan (yang juga dipakai agen) untuk periode yang sedang dipilih.
+function bauAturBeda_(){
+  if(!_bau.atur)return false;
+  var a=bauIsiAtur_(_bau.off),u=function(x){return(x||[]).slice().sort().join('|');};
+  return _bau.termin!==a.termin||!!_bau.crm!==!!a.crm||!!_bau.agen!==!!a.agen||u(bauHwcz)!==u(a.hwcz)||(_bau.tplId||'')!==(a.tpl||'');
+}
+function bauTandaAtur_(){var e=document.getElementById('bau-belum');if(e)e.style.display=bauAturBeda_()?'':'none';}
 function bauAturSimpan_(){
   if(!_bau.atur){toast('Pengaturan tersimpan belum termuat (server belum diperbarui atau koneksi gagal).',6000);return;}
   var semua=Object.assign({},_bau.atur);
   semua[bauKunci_(_bau.off)]={termin:_bau.termin,crm:!!_bau.crm,agen:!!_bau.agen,hwcz:bauHwcz.slice(),tpl:_bau.tplId||''};
-  bauPanggil_({action:'bauAtur',atur:semua}).then(function(j){_bau.atur=j.atur||semua;toast('Bawaan '+bauLabel_(_bau.off)+' disimpan.',4000);})
-    .catch(function(e){toast('⚠ Bawaan TIDAK tersimpan: '+String(e&&e.message||e),6000);});
+  bauPanggil_({action:'bauAtur',atur:semua}).then(function(j){_bau.atur=j.atur||semua;toast('Pengaturan '+bauLabel_(_bau.off)+' disimpan.',4000);bauTandaAtur_();})
+    .catch(function(e){toast('⚠ Pengaturan TIDAK tersimpan: '+String(e&&e.message||e),6000);});
 }
 function bauRingkas_(n,tpl){
   return'Periode: '+bauLabel_(_bau.off)+' (expired '+bauTanggal_(_bau.data.expired)+')\nTermin: '+_bau.termin+(_bau.crm?' · hanya Ada di CRM Billing':'')
@@ -3180,6 +3188,7 @@ function bauNilai_(vm,r){
   if(vm.field==='custom')return String(vm.label||'');
   if(vm.field==='id')return String(r.outlet||'');
   if(vm.field==='phone')return r.phone;
+  if(vm.field==='bauTglHapus')return r.f&&r.f.expiry!==undefined?bauTglHapus_(r.f.expiry):null;
   var k=BAU_FIELD_[vm.field];
   if(!k||!r.f||r.f[k]===undefined)return null;
   var v=r.f[k];
@@ -3399,14 +3408,14 @@ function renderBau(){
     +'<label><input type="checkbox" id="bau-crm"'+(_bau.crm?' checked':'')+kunci+'> Hanya yang "Ada di CRM Billing"</label>'
     +'<button class="btn btn-pri" id="bau-ambil"'+kunci+'>Ambil daftar</button>'
     +'<label><input type="checkbox" id="bau-agen"'+(_bau.agen?' checked':'')+kunci+'> Boleh dipakai agen</label>'
-    +'<button class="btn btn-sec" id="bau-simpan-atur"'+kunci+'>Jadikan bawaan '+bauLabel_(_bau.off)+'</button></div>'
-    +'<div style="font-size:11px;color:var(--tx3);margin-bottom:6px">Tombol "Jadikan bawaan" menyimpan: termin, CRM, potensi (HWCZ) di saringan, template, dan izin agen. Agen hanya melihat periode yang dicentang.'+(bauCpTutup_(_bau.off)?' <strong>Program '+bauLabel_(_bau.off)+' sedang ditutup untuk agen di tab Blast WABA.</strong>':'')+'</div>')
+    +'<button class="btn btn-sec" id="bau-simpan-atur"'+kunci+'>Simpan pengaturan '+bauLabel_(_bau.off)+'</button><span id="bau-belum" style="font-size:12px;color:var(--red,#dc2626)'+(bauAturBeda_()?'':';display:none')+'">● belum disimpan</span></div>'
+    +'<div style="font-size:11px;color:var(--tx3);margin-bottom:6px">Tombol "Simpan pengaturan" menyimpan: termin, CRM, potensi (HWCZ) di saringan, template, dan izin agen. Agen hanya melihat periode yang dicentang.'+(bauCpTutup_(_bau.off)?' <strong>Program '+bauLabel_(_bau.off)+' sedang ditutup untuk agen di tab Blast WABA.</strong>':'')+'</div>')
     +(tunggu?'<div style="font-size:13px;color:var(--tx2)">Memuat pengaturan leader…</div>':'')
     +(_bau.muat?'<div style="font-size:13px;color:var(--tx2)">Memuat dari sheet… (bisa sampai 1 menit)</div>':'')
     +(_bau.galat?'<div class="card" style="padding:12px;color:var(--red,#dc2626)">Gagal: '+bauHtml_(_bau.galat)+'</div>':'')
     +bauIsiHtml_();
   Array.prototype.forEach.call(document.querySelectorAll('.bau-periode'),function(x){x.onclick=function(){bauPilihPeriode_(+this.getAttribute('data-off'));renderBau();};});
-  if(sup)document.getElementById('bau-agen').onchange=function(){_bau.agen=this.checked;};
+  if(sup)document.getElementById('bau-agen').onchange=function(){_bau.agen=this.checked;bauTandaAtur_();};
   if(sup)document.getElementById('bau-pakai').onclick=function(){
     var n=String(document.getElementById('bau-angka').value).trim();
     if(!/^\d{1,2}$/.test(n)||+n>60){toast('Isi angka 0 sampai 60.',4000);return;}
@@ -3454,6 +3463,22 @@ function bauRekapTgl_(s){
   var b={jan:1,feb:2,mar:3,apr:4,may:5,mei:5,jun:6,jul:7,aug:8,agu:8,sep:9,oct:10,okt:10,nov:11,dec:12,des:12}[m[2].toLowerCase()];
   return b?m[3]+'-'+('0'+b).slice(-2)+'-'+('0'+m[1]).slice(-2):'';
 }
+// Tanggal akun dihapus = expired + 60 hari, ditulis seperti Tanggal Expired dari server ("05 Jan 2027"). '' bila expired tak terbaca.
+var BAU_BLN_=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function bauTglTampil_(iso,pisah,duaAngka){
+  var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso||''));if(!m)return'';
+  return(duaAngka?m[3]:String(+m[3]))+pisah+BAU_BLN_[+m[2]-1]+pisah+m[1];
+}
+function bauTglHapus_(expiry){
+  var iso=bauRekapTgl_(expiry);if(!iso)return'';
+  return bauTglTampil_(new Date(Date.parse(iso+'T00:00:00Z')+60*86400000).toISOString().slice(0,10),' ',true);
+}
+// Nominal tetap seperti di sheet ("Rp2,999,000"): koma diapit kutip CSV, bukan diganti spasi.
+function bauRekapUang_(v){
+  var t=String(v==null?'':v).replace(/[\r\n]+/g,' ').replace(/["\u201C\u201D]/g,'').trim();
+  if(/^[=+\-@]/.test(t))t="'"+t;
+  return t.indexOf(',')>=0?'"'+t+'"':t;
+}
 // Angka panjang (VA, Join Code) ditulis ="..." supaya spreadsheet tidak membulatkannya.
 function bauRekapTeks_(v){var t=cleanCsvField(v);return/^\d+$/.test(t)?'="'+t+'"':bauSel_(v);}
 function bauRekapBerkas_(rows,off,hariIni){
@@ -3465,9 +3490,10 @@ function bauRekapBerkas_(rows,off,hariIni){
       :['Tanggal blast','Program','unique No HP','Join Code','phone_number','full_name','Email Outlet','Masa aktif berakhir pada','Jumlah Tagihan','Jumlah bulan','Nomor VA','Status Akun'];
     var isi=r.map(function(x){
       var f=x.f||{},n=ke[x.phone]=(ke[x.phone]||0)+1;
-      var awal=[hariIni,bauLabel_(off)+' '+t,String(n),bauRekapTeks_(f.joinCode),cleanCsvField(x.phone),bauSel_(f.full_name)],exp=bauRekapTgl_(f.expiry);
-      return awal.concat(tahun?[exp,bauSel_(f.diskon),bauSel_(f.email),bauSel_(f.hargaNormal),bauSel_(f.tagihan),bauSel_(f.bulan),bauRekapTeks_(f.va),'']
-        :[bauSel_(f.email),exp,bauSel_(f.tagihan),bauSel_(f.bulan),bauRekapTeks_(f.va),'']).join(',');
+      var bln=bauSel_(f.bulan).replace(/\bbulan\b/,'Bulan'); // pola sheet tim: "12 Bulan"
+      var awal=[bauTglTampil_(hariIni,'-'),bauLabel_(off)+' '+t,String(n),bauRekapTeks_(f.joinCode),bauRekapTeks_(x.phone),bauSel_(f.full_name)],exp=bauTglTampil_(bauRekapTgl_(f.expiry),tahun?'-':' ');
+      return awal.concat(tahun?[exp,bauSel_(f.diskon),bauSel_(f.email),bauRekapUang_(f.hargaNormal),bauRekapUang_(f.tagihan),bln,bauRekapTeks_(f.va),'']
+        :[bauSel_(f.email),exp,bauRekapUang_(f.tagihan),bln,bauRekapTeks_(f.va),'']).join(',');
     });
     files.push({name:'rekap_bau_'+bauKunci_(off).replace('+','p')+'_'+t.toLowerCase()+'_'+hariIni+'.csv',content:[judul.join(',')].concat(isi).join('\n')});
   });
@@ -3604,7 +3630,7 @@ var CSV_NEW_HEADER_MAP={
   outletName:'nama_outlet',email:'email',productPackage:'paket',packageTier:'paket_aktif',
   expiryDate:'exp_date',assignedAgent:'nama_agen',agentInitials:'initial_agent',
   agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone',
-  bauTagihan:'jumlah_tagihan',bauBulan:'jumlah_bulan',bauVa:'nomor_va',bauDiskon:'diskon',bauHargaNormal:'harga_normal',bauHargaDiskon:'harga_diskon',bauHargaBom:'harga_diskon_bom',bauNoInvoice:'no_invoice'
+  bauTagihan:'jumlah_tagihan',bauBulan:'jumlah_bulan',bauVa:'nomor_va',bauDiskon:'diskon',bauHargaNormal:'harga_normal',bauHargaDiskon:'harga_diskon',bauHargaBom:'harga_diskon_bom',bauNoInvoice:'no_invoice',bauTglHapus:'tanggal_akun_dihapus'
 };
 // 13 Nov (operator): kolom B format Baru SELALU nama_outlet. Variabel Nama Outlet template (kalau ada)
 // dipindah ke kolom B (tanpa kolom ganda); kalau template nggak punya, kolom sintetis nama_outlet ditambah.
