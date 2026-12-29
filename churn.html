@@ -1224,8 +1224,8 @@ function isUserTrx(r){ return rawUserCat(r)==='user_trx'; }
 // Moving = Expired Date Latest (r.expiryDate) lewat akhir bulan period. Dipisah jadi helper biar
 // dipakai konsisten sama card + daily breakdown (satu definisi, bukan diketik ulang).
 function isMovingLead(r,period){
-  var mi=MONTH_KEYS.indexOf(period); if(mi<0)return false;
-  var th=claimYearOf_(period),last=new Date(th,mi+1,0).getDate();
+  var mi=kloposMi_(period); if(mi<0)return false;
+  var th=kloposYear_(period),last=new Date(th,mi+1,0).getDate();
   var eom=th+'-'+String(mi+1).padStart(2,'0')+'-'+String(last).padStart(2,'0');
   return !!(r.expiryDate&&r.expiryDate>eom);
 }
@@ -1291,18 +1291,24 @@ var KLOPOS_BLOCKS=[
   {key:'moving',label:'Moving'},
   {key:'remaining',label:'Remaining'}
 ];
+// Token bulan bertahun di tab KLOPOS ('Jan26', 'Jan27'): tahunnya tetap apa pun tanggal hari ini. Token tanpa angka tidak berubah.
+function kloposUrai_(monthKey){var m=/^([A-Z][a-z]{2})(26|27)$/.exec(String(monthKey||''));return m&&MONTH_KEYS.indexOf(m[1])>=0?{b:m[1],th:2000+Number(m[2])}:null;}
+function klopos27_(monthKey){var u=kloposUrai_(monthKey);return u&&u.th===2027?u.b:'';}
+function kloposMi_(monthKey){var u=kloposUrai_(monthKey);return MONTH_KEYS.indexOf(u?u.b:monthKey);}
+function kloposYear_(monthKey){var u=kloposUrai_(monthKey);return u?u.th:claimYearOf_(monthKey);}
 function kloposDaysInMonth(monthKey){
-  var mi=MONTH_KEYS.indexOf(monthKey);
-  return mi<0?30:new Date(claimYearOf_(monthKey),mi+1,0).getDate();
+  var mi=kloposMi_(monthKey);
+  return mi<0?30:new Date(kloposYear_(monthKey),mi+1,0).getDate();
 }
 function kloposDayStr(monthKey,day){
-  var mi=MONTH_KEYS.indexOf(monthKey);
-  return claimYearOf_(monthKey)+'-'+String(mi+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+  var mi=kloposMi_(monthKey);
+  return kloposYear_(monthKey)+'-'+String(mi+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
 }
 // Scope ke cohort-bulan (assignment) + termin seksi (null = All Termin, union nol-filter).
 // Pola sama kayak convMovRecs/aMovRecs (2793/2823) -- recs blm di-scope bulan sampe sini.
 function kloposScope(recs,monthKey,terminVal){
-  var scoped=cohortRecs_(recs,monthKey);
+  var u=kloposUrai_(monthKey),tok=u&&(u.th===2027?monthKey:u.b);
+  var scoped=u?recs.filter(function(r){return(r.cohortMonths||r.bulan||'').split(',').indexOf(tok)>=0;}):cohortRecs_(recs,monthKey);
   if(terminVal)scoped=scoped.filter(function(r){return r.termin===terminVal;});
   return scoped;
 }
@@ -3044,8 +3050,8 @@ function bauAturMuat_(){
     _bau.aturMuat=false;_bau.atur=j.atur||{};
     // Daftar belum diambil: terapkan bawaan tersimpan untuk periode yang sedang dipilih.
     if(!_bau.data&&!_bau.muat)bauPilihPeriode_(_bau.off);
-    if(currentTab==='bau')renderBau();
-  }).catch(function(){_bau.aturMuat=false;_bau.aturGalat=true;if(currentTab==='bau')renderBau();});
+    if(bauDiLayar_())renderBau();else if(currentTab==='blast')blastProgramGambar_();
+  }).catch(function(){_bau.aturMuat=false;_bau.aturGalat=true;if(bauDiLayar_())renderBau();else if(currentTab==='blast')blastProgramGambar_();});
 }
 // Beda dari yang tersimpan (yang juga dipakai agen) untuk periode yang sedang dipilih.
 function bauAturBeda_(){
@@ -3089,7 +3095,7 @@ function bauMuatGabung_(){
   var offs=_bau.pilih.slice().sort(function(a,b){return a-b;});
   if(!offs.length){toast('Pilih dulu H yang mau digabung.',4000);return;}
   var seq=++_bau.seq,bagian=[],i=0;_bau.galat='';_bau.data=null;_bau.lepas={};_cekNomor.waktu=0;cekNomorMuat_();
-  var gambar=function(){if(currentTab==='bau')renderBau();};
+  var gambar=function(){if(bauDiLayar_())renderBau();};
   var lanjut=function(){
     if(seq!==_bau.seq)return;
     if(i>=offs.length){
@@ -3330,12 +3336,12 @@ function bauMuat_(apa){
   awal.then(function(){return bauPanggil_({action:'bauRaw',offset:off,termin:_bau.termin,crm:!!_bau.crm});}).then(function(j){
     if(seq!==_bau.seq)return;
     _bau.muat='';_bau.data=j;
-    if(currentTab==='bau')renderBau();
+    if(bauDiLayar_())renderBau();
   }).catch(function(e){
     if(seq!==_bau.seq)return;
     var pesan=String(e&&e.message||e);
     _bau.muat='';_bau.galat=/unknown action/i.test(pesan)?'Server belum diperbarui (rute bauRaw belum ada).':pesan;
-    if(currentTab==='bau')renderBau();
+    if(bauDiLayar_())renderBau();
   });
 }
 function bauLapMuat_(){
@@ -3466,7 +3472,8 @@ function bauLaporanHtml_(){
   }).join('')+'<div style="font-size:11px;color:var(--tx3)">Angka diambil apa adanya dari Dashboard BAU. Kolom "Total Nov" masih mencakup 1–9 Nov.</div>';
 }
 function renderBau(){
-  var el=document.getElementById('tab-content');if(!el)return;
+  var el=bauWadah_();if(!el)return;
+  if(currentTab==='blast')blastProgramGambar_();
   bauAturMuat_();
   var sup=Auth.isSuperior(),periode=BAU_PERIODE_;
   if(!sup){
@@ -3480,7 +3487,7 @@ function renderBau(){
   var tunggu=_bau.aturMuat&&!_bau.atur,khusus=BAU_PERIODE_.indexOf(_bau.off)<0,kunci=_bau.membuat||tunggu?' disabled':'',gab=_bau.gabung;
   if(gab&&!sup)_bau.pilih=_bau.pilih.filter(function(o){return periode.indexOf(o)>=0;});
   el.innerHTML='<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><strong style="font-size:16px;margin-right:6px">📣 Program BAU</strong>'
-    +periode.map(function(o){return'<button class="btn '+((gab?_bau.pilih.indexOf(o)>=0:o===_bau.off)?'btn-pri':'btn-sec')+' bau-periode" data-off="'+o+'"'+kunci+'>'+bauLabel_(o)+'</button>';}).join('')
+    +(currentTab==='blast'&&!gab?[]:periode).map(function(o){return'<button class="btn '+((gab?_bau.pilih.indexOf(o)>=0:o===_bau.off)?'btn-pri':'btn-sec')+' bau-periode" data-off="'+o+'"'+kunci+'>'+bauLabel_(o)+'</button>';}).join('')
     +(!sup?'</div>':'<span style="margin-left:8px;font-size:12px">Lainnya: <select id="bau-arah"'+kunci+'><option value="-1"'+(_bau.off<0?' selected':'')+'>H-</option><option value="1"'+(_bau.off>=0?' selected':'')+'>H+</option></select>'
     +'<input type="number" id="bau-angka" min="0" max="60" value="'+(khusus?Math.abs(_bau.off):'')+'" style="width:64px"'+kunci+'> <button class="btn btn-sec" id="bau-pakai"'+kunci+'>Pakai</button></span></div>')
     +'<div style="font-size:13px;margin-bottom:6px"><label><input type="checkbox" id="bau-gabung"'+(gab?' checked':'')+kunci+'> Gabung beberapa H</label></div>'
@@ -3617,7 +3624,7 @@ function bauRekap_(){
   kunci(true);
   bauSaringStop_(pilih).then(function(h){
     kunci(false);btn.disabled=false;
-    if(seq!==_bau.seq||currentTab!=='bau')return;
+    if(seq!==_bau.seq||!bauDiLayar_())return;
     if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — Rekap TIDAK dibuat. Coba lagi.',6000);return;}
     var files=bauRekapBerkas_(h.rows,d.gabung?null:_bau.off,d.hariIni);
     if(!files.length){toast('Tidak ada baris bertermin Tahunan/Bulanan. Rekap tidak dibuat.',6000);return;}
@@ -3653,7 +3660,7 @@ function bauUnduh_(){
   kunci(true);
   bauSaringStop_(pilih).then(function(h){
     kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
-    if(seq!==_bau.seq||currentTab!=='bau')return;
+    if(seq!==_bau.seq||!bauDiLayar_())return;
     if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
     var nama='bau_'+(d.gabung?'gabungan':bauKunci_(_bau.off).replace('+','p'))+'_'+d.hariIni+'_'+String(tpl.name||'template').replace(/[^A-Za-z0-9_-]+/g,'_');
     var files=bauBerkas_(h.rows,tpl,fmt,perFile,test,nama,!!d.gabung&&_bau.kolomH);
@@ -6266,7 +6273,7 @@ function cekNomorMuat_(){
   if(_cekNomor.status==='muat'&&_cekNomor.kunci===kunci)return _cekNomor.janji;
   if(_cekNomor.kunci!==kunci){_cekNomor.salah={};_cekNomor.tambah={};}
   var seq=++_cekNomor.seq;_cekNomor.status='muat';_cekNomor.kunci=kunci;_cekNomor.galat='';
-  var gambar=function(){if(currentTab==='bau')renderBau();else if(currentTab==='blast')renderBlast();};
+  var gambar=function(){if(bauDiLayar_())renderBau();else if(currentTab==='blast')renderBlast();};
   _cekNomor.janji=Promise.all(cekNomorBulan_().map(function(m){
     return nomorPanggil_({action:'nomorDaftar',bulan:m},60000).then(function(j){if(!Array.isArray(j.baris))throw new Error('balasan server tidak sah');return j.baris;});
   })).then(function(daftar){
@@ -10803,7 +10810,43 @@ function tplPasangCari_(){
   el.addEventListener('input',function(){tplCari_=el.value;tplSaring_();});
   tplSaring_();
 }
+// ── Satu tab: di Blast WABA ada pilihan program. "H-3 · H+2 · H+8" = daftar Blast; H-14/H-7/H-5/H+1/H+7 = daftar Program BAU yang sama
+// (renderBau, data, pengaturan, dan akses agen tidak disalin), digambar di dalam tab ini.
+var blastBau=false,BLAST_PROGRAM_BAU_=[-14,-7,-5,1,7];
+function bauDiLayar_(){return currentTab==='bau'||(currentTab==='blast'&&blastBau);}
+function bauWadah_(){return currentTab==='blast'?document.getElementById('blast-bau-wadah'):document.getElementById('tab-content');}
+function blastProgramOpsi_(){
+  if(Auth.isSuperior())return BLAST_PROGRAM_BAU_;
+  if(!_bau.atur)return[];
+  var boleh=bauPeriodeAgen_();return BLAST_PROGRAM_BAU_.filter(function(o){return boleh.indexOf(o)>=0;});
+}
+function blastProgramIsi_(){
+  var tombol=function(off,teks,aktif){return'<button class="btn '+(aktif?'btn-pri':'btn-sec')+' blast-program" data-off="'+off+'"'+(_bau.membuat?' disabled':'')+'>'+teks+'</button>';};
+  return'<span style="font-size:12px;color:var(--tx2)">Program:</span>'+tombol('','H-3 · H+2 · H+8',!blastBau)
+    +blastProgramOpsi_().map(function(o){return tombol(o,bauLabel_(o),blastBau&&!_bau.gabung&&_bau.off===o);}).join('')
+    +(!Auth.isSuperior()&&!_bau.atur&&_bau.aturGalat?'<span style="font-size:12px;color:var(--tx3)">Pengaturan program gagal dimuat.</span>':'');
+}
+function blastProgramBar_(){return'<div id="blast-program" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+blastProgramIsi_()+'</div>';}
+function blastProgramPasang_(){
+  Array.prototype.forEach.call(document.querySelectorAll('.blast-program'),function(x){x.onclick=function(){blastProgramPilih_(this.getAttribute('data-off'));};});
+}
+function blastProgramGambar_(){var e=document.getElementById('blast-program');if(!e)return;e.innerHTML=blastProgramIsi_();blastProgramPasang_();}
+function blastProgramPilih_(v){
+  if(_bau.membuat)return;
+  if(v===''){if(!blastBau)return;blastBau=false;renderBlast();return;}
+  var o=Number(v);
+  // Centang Blast tidak boleh terbawa sesudah pindah program.
+  csvSelectedIds.clear();blastBau=true;_bau.aturGalat=false;
+  if(_bau.off!==o||_bau.gabung){_bau.gabung=false;bauPilihPeriode_(o);}
+  renderBlast();
+}
 function renderBlast(){
+  if(blastBau){
+    var el=document.getElementById('tab-content');
+    el.innerHTML=blastProgramBar_()+'<div id="blast-bau-wadah"></div>';
+    blastProgramPasang_();renderBau();return;
+  }
+  bauAturMuat_();
   if(_cekNomor.status==='belum'||_cekNomor.kunci!==cekNomorKunci_())setTimeout(cekNomorMuat_,0);
   var isSup=Auth.isSuperior();
   saringMuatBilaPerlu_();
@@ -10843,6 +10886,7 @@ function renderBlast(){
   }).join('');
 
   document.getElementById('tab-content').innerHTML=
+    blastProgramBar_()+
     '<div class="blast-cfg">'
     +(isSup?(
       '<div class="cfg-panel">'
@@ -11008,6 +11052,7 @@ function renderBlast(){
     +'<div style="margin-top:8px;font-size:11px;color:var(--tx3)">🚫 Dummy &nbsp;⚠ GC &nbsp;Baris oranye=Dummy &nbsp;Baris merah=GC &nbsp;🎯 Cadence = checkpoint jatuh hari ini (H-3/H+2/H+8 relatif Expired Date) &nbsp;💡 Status Lunas disinkronisasi dari database'
     +'<br>✓ Terkirim / ✗ Gagal = bukti kirim aktual dari BROADCASTLOG CLARA (klik 📥 Sync Blast Log di tab Master utk update). 🎯 Tarik Hari Ini otomatis melewati case yang checkpoint-nya udah confirmed terkirim.</div>';
   tplPasangCari_();
+  blastProgramPasang_();
 }
 
 // ── TAB: KONFIGURASI AKUN (CLM-11 A3) ───────────────────────────────────────
@@ -12026,7 +12071,14 @@ function renderKlopos(){
   var availMonths=MONTH_KEYS.filter(function(m){return monthSet.has(m);});
   if(!availMonths.length)availMonths=[MONTH_KEYS[new Date().getMonth()]];
   var todayMonthKey=MONTH_KEYS[new Date().getMonth()];
+  // Bulan 2027 (d.records27, aturan tampil y27Recs_): tombol sendiri di belakang bulan 2026; datanya tidak pernah dicampur dengan 2026.
+  var recs27=y27Visible_()?y27Recs_(d):[],ada27={};
+  recs27.forEach(function(r){String(r.cohortMonths||r.bulan||'').split(',').forEach(function(b){if(klopos27_(b))ada27[b]=1;});});
+  var avail27=Y27_BULAN_.filter(function(b){return ada27[b];});
+  availMonths=availMonths.concat(avail27);
+  if(wibNow_().year>=2027&&avail27.indexOf(todayMonthKey+'27')>=0)todayMonthKey+='27';
   if(!kloposMonth||availMonths.indexOf(kloposMonth)<0)kloposMonth=availMonths.indexOf(todayMonthKey)>=0?todayMonthKey:availMonths[availMonths.length-1];
+  if(klopos27_(kloposMonth))recs=recs27;
   var section=KLOPOS_SECTIONS.filter(function(s){return s.key===kloposSection;})[0]||KLOPOS_SECTIONS[0];
   var block=KLOPOS_BLOCKS.filter(function(b){return b.key===kloposBlock;})[0]||KLOPOS_BLOCKS[0];
   // 15 Okt (request operator): filter Paket + Potensial Leads. Paket = bucket productPackage (taksonomi yg sama
@@ -12038,7 +12090,7 @@ function renderKlopos(){
     var b=myJourneyNormalizePaket(r.productPackage);
     return kloposPaket==='__none__'?!b:b===kloposPaket;
   });
-  var data=computeKloposSection(recsF,kloposMonth,section);
+  var data=computeKloposSection(recsF,klopos27_(kloposMonth)?kloposMonth:kloposMonth+'26',section);
   var days=data.days;
   var hIdx=KLOPOS_HWCZ.indexOf(kloposHwcz);
   var shownRows=data.rows;
@@ -12047,7 +12099,7 @@ function renderKlopos(){
   var totalRow=focusRow.row;
 
   var monthBtns=availMonths.map(function(m){
-    return'<button onclick="kloposMonth=\''+m+'\';renderKlopos()" style="padding:5px 12px;border-radius:6px;border:1px solid var(--bdr);background:'+(m===kloposMonth?'var(--pri)':'var(--card)')+';color:'+(m===kloposMonth?'#fff':'var(--tx)')+';cursor:pointer;font-size:12px;font-weight:600">'+m+' 26</button>';
+    return'<button onclick="kloposMonth=\''+m+'\';renderKlopos()" style="padding:5px 12px;border-radius:6px;border:1px solid var(--bdr);background:'+(m===kloposMonth?'var(--pri)':'var(--card)')+';color:'+(m===kloposMonth?'#fff':'var(--tx)')+';cursor:pointer;font-size:12px;font-weight:600">'+(klopos27_(m)?klopos27_(m)+' 27':m+' 26')+'</button>';
   }).join(' ');
   var sectionBtns=KLOPOS_SECTIONS.map(function(s){
     return'<button onclick="kloposSection=\''+s.key+'\';renderKlopos()" style="padding:5px 12px;border-radius:6px;border:1px solid var(--bdr);background:'+(s.key===kloposSection?'var(--pri)':'var(--card)')+';color:'+(s.key===kloposSection?'#fff':'var(--tx)')+';cursor:pointer;font-size:12px;font-weight:600">'+s.label+'</button>';
@@ -12106,8 +12158,7 @@ function renderKlopos(){
       +convCumCells+'<td style="text-align:center;font-size:12px;font-weight:700;color:var(--blu)">'+convPct+'%</td></tr>';
   var filterLbl=(kloposAgent!=='all'?' · '+kloposAgent:'')+(kloposHwcz!=='all'?' · '+kloposHwcz:'')+(kloposPaket!=='all'?' · '+(kloposPaket==='__none__'?'Tanpa Paket Dasar':kloposPaket):'');
   document.getElementById('tab-content').innerHTML=
-    y27BlankBannerHtml_(kloposMonth) // 19 Des (sinkron tahun, P-K2): periode 2027 -> banner F0-7B (data kosong lewat cohortRecs_); 2026 -> ''
-    +'<div class="ov-section"><div class="ov-section-title">📅 KLOPOS Daily Assignment</div>'
+    '<div class="ov-section"><div class="ov-section-title">📅 KLOPOS Daily Assignment</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+monthBtns+'</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+sectionBtns+'</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+hwczBtns+'</div>'
@@ -14226,7 +14277,7 @@ function saveTpl(){
   _gasPost({action:'upsertTemplate',template:saved||tpl}).catch(function(e){toast('Tersimpan lokal saja. Server: '+tplAlasanGagal_(e),8000);});
   closeModal('tpl-modal');
   toast('Template disimpan'+((saved&&saved.visibleToAgent)?' · tampil ke agen':' · leader-only'));
-  if(currentTab==='bau'){if(saved)_bau.tplId=saved.id;renderBau();}else renderTab('blast');
+  if(bauDiLayar_()){if(saved)_bau.tplId=saved.id;renderBau();}else renderTab('blast');
 }
 
 // ── CSV BLAST MODAL ────────────────────────────────────────────────────────
@@ -16487,7 +16538,7 @@ tabContent.addEventListener('click',function(e){
   }
   else if(tgt.id==='desel-all-blast-btn'){csvSelectedIds.clear();renderBlast();}
   else if(tgt.id==='saring-ulang'){_saring.waktu=0;_saring.galat='';saringMuat_();}
-  else if(tgt.id==='cek-nomor-ulang'){_cekNomor.waktu=0;cekNomorMuat_();if(currentTab==='bau')renderBau();else renderBlast();}
+  else if(tgt.id==='cek-nomor-ulang'){_cekNomor.waktu=0;cekNomorMuat_();if(bauDiLayar_())renderBau();else renderBlast();}
   else if(tgt.id==='blast-exphist-clear'){blastExpHistFrom='';blastExpHistTo='';blastPage=0;renderBlast();}
   else if(tgt.id==='blast-prev'){if(blastPage>0){blastPage--;refreshBlastBody();}}
   else if(tgt.id==='blast-next'){blastPage++;refreshBlastBody();}
