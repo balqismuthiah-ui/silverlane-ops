@@ -10601,6 +10601,7 @@ function aturInfo_(){
     +(satu?[tarikCp.toLowerCase()]:['h-3','h+2','h+8']).map(aturTeks_).map(function(t){return'<strong>'+bauHtml_(t)+'</strong>';}).join(' &nbsp;|&nbsp; ')
     +(Auth.isSuperior()?' (ubah lewat tombol "⚙ Pengaturan program").':' (diatur leader).');
   teks+=' '+(_aturLuar.baris?'<strong>'+_aturLuar.baris+' baris</strong> ('+_aturLuar.outlet+' outlet) di luar aturan disembunyikan'+(_aturLuar.kosong?', '+_aturLuar.kosong+' di antaranya tanpa data potensi/termin':'')+'.':'Tidak ada baris di luar aturan.');
+  if(_bauHariIni.baris)teks+='<br>📣 <strong>'+_bauHariIni.outlet+' outlet</strong> ('+_bauHariIni.baris+' baris) masuk program BAU hari ini ('+_bauHariIni.h.map(bauLabel_).join(', ')+') disembunyikan dari "Semua tanggal" supaya tidak diblast dua kali. Ada di pilihan "H-… jatuh hari ini" atau Daftar program'+(Auth.isSuperior()?'':' (bila dibuka leader)')+'.';
   if(_aturBlast.muat)return'⏳ Memuat aturan program… tunggu sebelum membuat CSV.<br>'+teks;
   if(_aturBlast.galat)return'<strong style="color:var(--rd,#dc2626)">⚠ Pengaturan program GAGAL dimuat ('+bauHtml_(_aturBlast.galat.slice(0,100))+'). Memakai '+(_aturBlast.atur?'pengaturan yang terakhir termuat':'aturan bawaan')+'.</strong><br>'+teks;
   return teks;
@@ -10610,13 +10611,31 @@ function aturBolehCsv_(){
   if(!_aturBlast.muat)aturMuat_();
   toast('Aturan program sedang dimuat. Klik Buat CSV lagi sebentar lagi.',6000);return false;
 }
+// ── "Semua tanggal": outlet yang HARI INI masuk program BAU (program H mana pun di tabel Pengaturan program, lolos termin+potensi yang berlaku)
+// disembunyikan, supaya tidak diblast dua kali dengan template berbeda. Pilihan lain ("jatuh hari ini", Program) tidak berubah.
+var _bauHariIni={baris:0,outlet:0,h:[]};
+function programHariIni_(){
+  var atur=_aturBlast.atur||{},ada={};
+  BLAST_PROGRAM_BAU_.concat(Object.keys(atur).map(function(k){return Number(k.slice(1));})).forEach(function(o){ada[o]=1;});
+  return Object.keys(ada).map(Number).sort(function(a,b){return a-b;}).map(function(o){
+    var a=programBerlaku_(bauKunci_(o),atur);return{off:o,termin:a.termin,hwcz:a.hwcz};
+  });
+}
+function programKena_(rec,hari,daftar){
+  var kecil=function(x){return String(x||'').trim().toLowerCase();};
+  return daftar.filter(function(p){
+    return checkpointDateStr(rec&&rec.expiryDate,p.off)===hari
+      &&(p.termin==='Semua'||kecil(rec.termin)===kecil(p.termin))
+      &&(!p.hwcz.length||p.hwcz.map(kecil).indexOf(kecil(rec.hwcz)||'__none__')>=0);
+  })[0]||null;
+}
 // Centang Blast dikosongkan bila Jadwal Blast atau filter berubah (kotak cari dan halaman tidak termasuk),
 // supaya pilihan dari tampilan lama tidak ikut ke CSV.
 var _blastCentangSidik=null;
 function blastCentangCek_(){
   var s=JSON.stringify([Auth.getActive(),saringHariIni_(),tarikCp,blastAgentFilter,blastTerminFilter,blastExpMonthFilter,blastHwczFilter,
     blastPaketFilter,blastRespFilter,blastLastBlastFilter,blastExpHistFrom,blastExpHistTo,blastHidePaid,blastHideNeg,
-    aturBlast_('h-3'),aturBlast_('h+2'),aturBlast_('h+8')]);
+    aturBlast_('h-3'),aturBlast_('h+2'),aturBlast_('h+8'),tarikCp==='all'?programHariIni_():0]);
   if(_blastCentangSidik!==null&&s!==_blastCentangSidik&&csvSelectedIds.size){
     csvSelectedIds.clear();toast('Filter atau aturan program berubah, semua centang dikosongkan. Pilih lagi sebelum Buat CSV.',6000);
     var a=document.getElementById('blast-chk-all');if(a)a.checked=false; // kotak kepala tabel tidak digambar ulang
@@ -10725,6 +10744,16 @@ function blastFilteredRows(){
     _nLuar++;_luar[row.record.outletId]=1;if(!String(row.record.hwcz||'').trim()||!String(row.record.termin||'').trim())_nKosong++;return false;
   });
   _aturLuar={baris:_nLuar,outlet:Object.keys(_luar).length,kosong:_nKosong};
+  _bauHariIni={baris:0,outlet:0,h:[]};
+  if(!tarikCp||tarikCp==='all'){
+    var _prog=programHariIni_(),_kena={},_hKena={};
+    allRows=allRows.filter(function(row){
+      var p=programKena_(row.record,_hariAtur,_prog);if(!p)return true;
+      _bauHariIni.baris++;_kena[row.record.outletId]=1;_hKena[p.off]=1;return false;
+    });
+    _bauHariIni.outlet=Object.keys(_kena).length;
+    _bauHariIni.h=Object.keys(_hKena).map(Number).sort(function(a,b){return a-b;});
+  }
   if(blastSearch){
     var bs=blastSearch.toLowerCase();
     allRows=allRows.filter(function(row){
@@ -14643,8 +14672,11 @@ function openCsvModal(){
   var _hariAtur=saringHariIni_(),_luarCsv={};
   selRows=selRows.filter(function(row){if(aturCocok_(row.record,_hariAtur))return true;_luarCsv[row.record.outletId]=1;return false;});
   var _nLuarCsv=Object.keys(_luarCsv).length;
+  var _bauCsv={};
+  if(!tarikCp||tarikCp==='all'){var _progCsv=programHariIni_();selRows=selRows.filter(function(row){if(!programKena_(row.record,_hariAtur,_progCsv))return true;_bauCsv[row.record.outletId]=1;return false;});}
+  var _nBauCsv=Object.keys(_bauCsv).length;
   if(!selRows.length){
-    toast(_nDisaring?'Semua pilihan ('+_nDisaring+' outlet) disaring pengecualian. Tidak ada CSV.':'Belum ada nomor dipilih. Centang baris, atau klik "Pilih Semua" dulu.');
+    toast(_nBauCsv?'Pilihan yang masuk program BAU hari ini ('+_nBauCsv+' outlet) tidak ikut di "Semua tanggal". Tidak ada CSV.':_nDisaring?'Semua pilihan ('+_nDisaring+' outlet) disaring pengecualian. Tidak ada CSV.':'Belum ada nomor dipilih. Centang baris, atau klik "Pilih Semua" dulu.');
     return;
   }
   var filteredRows=selRows.filter(function(row){return!row.isDummy&&!row.isGcBlast;}); // CLM-13: GC-user tetep ikut CSV
@@ -14688,6 +14720,7 @@ function openCsvModal(){
     '<p style="margin-bottom:12px">Template: <strong>'+tpl.name+'</strong> &nbsp;|&nbsp; Baris: <strong>'+filteredRows.length+'</strong> nomor &nbsp;·&nbsp; <span style="color:var(--tx2)">'+(new Set(filteredRows.map(function(row){return row.record.id;})).size)+' outlet</span> (dummy &amp; GC dikecualikan)</p>'
     +blastTanggalHtml_(filteredRows)
     +(_nLuarCsv?'<div style="font-size:12px;color:var(--tx2);margin-bottom:12px">📏 <strong>'+_nLuarCsv+'</strong> outlet yang terpilih dikeluarkan aturan program.</div>':'')
+    +(_nBauCsv?'<div style="font-size:12px;color:var(--tx2);margin-bottom:12px">📣 <strong>'+_nBauCsv+'</strong> outlet yang terpilih dikeluarkan karena masuk program BAU hari ini.</div>':'')
     +(_nDisaring?'<div style="background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;font-size:12px;color:var(--tx2);margin-bottom:12px">⛔ <strong>'+_nDisaring+'</strong> outlet yang terpilih dikeluarkan saringan pengecualian.</div>':'')
     +gcSummary
     // CLM-13 tahap 1: auto-split per-file (default 50) + baris test di tiap file.
