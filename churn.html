@@ -439,6 +439,7 @@ bukan .summary-tbl global -- tabel lain (nama outlet dst) tetap boleh wrap norma
       <div id="bulk-count-lbl" style="font-weight:700;margin-bottom:12px"></div>
       <label>Kategori Respon</label>
       <select id="bulk-cat"><option value="">— Pilih Kategori —</option><option value="NO RESPONSE">NO RESPONSE</option><option value="NOMOR TIDAK VALID">NOMOR TIDAK VALID</option><option value="RESPON POSITIF">RESPON POSITIF</option><option value="RESPON NEGATIF">RESPON NEGATIF</option><option value="BUKAN RENEWAL">BUKAN RENEWAL</option></select>
+      <div id="bulk-neg-note" style="display:none;font-size:12px;color:var(--tx2);margin:-4px 0 10px">RESPON NEGATIF hanya Team Lead; isi satu per satu lewat tombol Respon.</div>
       <div id="bulk-detail-wrap"><label>Detail</label><select id="bulk-detail"><option value="">—</option></select></div>
       <div id="bulk-evidence-wrap" style="display:none"><label>Evidence (link chat / screenshot) <span style="color:var(--red)">*wajib</span></label><input type="text" id="bulk-evidence" placeholder="https://... (satu link untuk semua outlet terpilih)"></div>
       <div id="bulk-kompetitor-wrap" style="display:none"><label>Nama Kompetitor <span style="color:var(--red)">*wajib</span></label><input type="text" id="bulk-kompetitor" placeholder="Satu nama untuk semua outlet terpilih"></div>
@@ -11650,6 +11651,15 @@ function wsBulkKonfirmasi_(ch){
   if(!N||(M<=1&&!U))return'';
   return'Bukti ini dipakai untuk '+N+' outlet dari '+M+' merchant'+(U?' ('+U+' outlet tanpa data merchant)':'')+'. Lanjutkan?';
 }
+// v21: SETIAP update massal ditanyakan dulu (jumlah yang benar-benar berubah + hasilnya); peringatan bukti lintas merchant ikut di dialog yang sama.
+function wsBulkTanya_(ch,cat){
+  var outlet={},det={};
+  ch.forEach(function(c){outlet[String(c.r.outletId||c.r.id)]=1;det[c.next.detail||'']=1;});
+  var n=Object.keys(outlet).length,d=Object.keys(det),bukti=wsBulkKonfirmasi_(ch);
+  var jadi=d.length===1?cat+(d[0]?' - '+d[0]:''):cat+' (detail lama yang masih cocok dipertahankan)';
+  var s=n+' outlet'+(ch.length>n?' ('+ch.length+' kasus)':'')+' akan diubah menjadi '+jadi+'.';
+  return bukti?s+'\n\n'+bukti:s+' Lanjutkan?';
+}
 function wsBulkSummary_(res,alasan){
   var s='Update massal: dipilih '+res.dipilih+' · diubah '+res.berubah;
   if(res.takBerubah)s+=' · tak berubah '+res.takBerubah;
@@ -11724,8 +11734,8 @@ function applyWsBulk(cat,detail,note,extra){
     toast(wsBulkSummary_(res,alasan),12000);
     return;
   }
-  var _tanya=wsBulkKonfirmasi_(ch); // v7: batal = tidak ada yang diubah, seleksi dipertahankan
-  if(_tanya&&!confirm(_tanya)){toast('Update massal dibatalkan — tidak ada yang diubah',5000);return;}
+  // v7/v21: batal = tidak ada yang diubah, seleksi dipertahankan
+  if(!confirm(wsBulkTanya_(ch,cat))){toast('Update massal dibatalkan — tidak ada yang diubah',5000);return;}
   // (2) pasang di memori -> bangun payload -> ANTRE DULU
   ch.forEach(function(c){c.r.response=c.next;});
   var payloads=ch.map(function(c){return wsBulkPayload_(c.r,me,note,c.keep);});
@@ -11794,9 +11804,17 @@ function bulkExtraUi_(){ // v7: kolom link/kompetitor hanya untuk Team Lead pada
   if(g('bulk-evidence-wrap'))g('bulk-evidence-wrap').style.display=neg?'':'none';
   if(g('bulk-kompetitor-wrap'))g('bulk-kompetitor-wrap').style.display=kmp?'':'none';
 }
+// v21 (30 Des, keluhan operator): agen tidak bisa memilih RESPON NEGATIF di modal massal (penolakan lama wsBulkCekNeg_ tetap ada).
+function bulkNegUi_(){
+  var sup=Auth.isSuperior(),c=document.getElementById('bulk-cat'),n=document.getElementById('bulk-neg-note');
+  var o=c&&c.querySelector('option[value="RESPON NEGATIF"]');
+  if(o){o.disabled=!sup;o.textContent=sup?'RESPON NEGATIF':'RESPON NEGATIF (hanya Team Lead)';}
+  if(n)n.style.display=sup?'none':'';
+}
 function openBulkModal(){
   var c=document.getElementById('bulk-cat');
   if(c)c.value='';
+  bulkNegUi_();
   var dd=document.getElementById('bulk-detail');
   if(dd){dd.innerHTML='<option value="">—</option>';}
   var n=document.getElementById('bulk-note');
