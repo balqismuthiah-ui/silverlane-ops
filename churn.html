@@ -2751,7 +2751,7 @@ const FIELD_OPTIONS=[
   {v:'productPackage',l:'Paket Produk (yang dibayar)'},{v:'packageTier',l:'Paket Aktif (STARTER/ADVANCE)'},{v:'expiryDate',l:'Tanggal Expired'},
   {v:'assignedAgent',l:'Nama Agen'},{v:'agentInitials',l:'Inisial Agen'},
   {v:'agentDisplayName',l:'Nama Lengkap Agen'},
-  {v:'id',l:'ID Outlet'},{v:'phone',l:'Nomor HP Utama'},{v:'custom',l:'(Manual)'},
+  {v:'id',l:'ID Outlet'},{v:'phone',l:'Nomor HP Utama'},{v:'npsLink',l:'Link NPS'},{v:'custom',l:'(Manual)'},
   // Hanya terisi dari tab Program BAU; Blast WABA biasa menolak template yang memakainya.
   {v:'bauTagihan',l:'BAU: Jumlah Tagihan'},{v:'bauBulan',l:'BAU: Jumlah Bulan / Durasi'},{v:'bauVa',l:'BAU: Nomor VA'},
   {v:'bauDiskon',l:'BAU: Diskon (%)'},{v:'bauHargaNormal',l:'BAU: Harga Normal'},{v:'bauHargaDiskon',l:'BAU: Harga Diskon'},{v:'bauHargaBom',l:'BAU: Harga Diskon BOM'},{v:'bauNoInvoice',l:'BAU: No Invoice (terisi hanya sesudah bayar)'},
@@ -3279,6 +3279,7 @@ function bauNilai_(vm,r){
   if(vm.field==='agentDisplayName')return r.agen?AgentsConfig.getDisplayName(r.agen):'';
   if(vm.field==='packageTier')return r.paketAktif||(r.f&&r.f.paket)||'';
   if(vm.field==='custom')return String(vm.label||'');
+  if(vm.field==='npsLink')return r.npsLink||'';
   if(vm.field==='id')return String(r.outlet||'');
   if(vm.field==='phone')return r.phone;
   if(vm.field==='bauTglHapus')return r.f&&r.f.expiry!==undefined?bauTglHapus_(r.f.expiry):null;
@@ -3295,6 +3296,7 @@ function bauNamaField_(f){var o=FIELD_OPTIONS.filter(function(x){return x.v===f;
 function bauCekTpl_(tpl,rows){
   var out=[];
   (tpl.variableMap||[]).forEach(function(vm){
+    if(vm.field==='npsLink')return; // diambil saat Buat CSV; outlet tanpa link dikeluarkan di sana
     var tidakAda=0,kosong=0;
     rows.forEach(function(r){var v=bauNilai_(vm,r);if(v===null)tidakAda++;else if(bauKosong_(v))kosong++;});
     var nama='{{'+vm.varNum+'}} '+bauNamaField_(vm.field);
@@ -3314,7 +3316,7 @@ function bauBerkas_(rows,tpl,fmt,perFile,test,nama,kolomH){
     });
   }
   function sel(cols,r){return cols.map(function(vm){return bauSel_(bauNilai_(vm,r));});}
-  function selTest(cols){return cols.map(function(vm){return vm.field==='custom'?bauSel_(vm.label):'[TEST]';});}
+  function selTest(cols){return cols.map(function(vm){return vm.field==='custom'?bauSel_(vm.label):vm.field==='npsLink'?bauSel_((rows[0]||{}).npsLink||'[TEST]'):'[TEST]';});}
   if(fmt==='lama'||fmt==='keduanya'){
     susun(['name','e-mail','phone_number'].concat(vms.map(function(vm){return String(vm.varNum);}),kolomH?['H']:[]).map(cleanCsvField).join(','),
       rows.map(function(r){return[bauSel_(r.f.full_name),bauSel_(r.f.email||''),cleanCsvField(r.phone)].concat(sel(vms,r),kolomH?[bauLabel_(r.off)]:[]).join(',');}),
@@ -3413,7 +3415,7 @@ function bauDaftarHtml_(rows,tpl){
       +'<td>'+tandaAgen+'</td>'
       +[r.termin,r.paketAktif,r.hwcz,r.respon].map(function(v){return'<td>'+bauHtml_(v||'—')+'</td>';}).join('')
       +'<td>'+bauSelBlast_(r,tandaKirim)+'</td>'
-      +vms.map(function(vm){var v=bauNilai_(vm,r);return v===null||bauKosong_(v)?'<td style="color:var(--red,#dc2626)">kosong</td>':'<td>'+bauHtml_(cleanCsvField(v))+'</td>';}).join('')
+      +vms.map(function(vm){if(vm.field==='npsLink')return'<td style="color:var(--tx3)">diambil saat Buat CSV</td>';var v=bauNilai_(vm,r);return v===null||bauKosong_(v)?'<td style="color:var(--red,#dc2626)">kosong</td>':'<td>'+bauHtml_(cleanCsvField(v))+'</td>';}).join('')
       +'</tr>';
   }).join('');
   return'<div class="card" style="padding:0;margin-top:10px"><div class="tbl-wrap" style="max-height:60vh;overflow:auto"><table class="ctbl" style="width:100%;white-space:nowrap"><thead><tr>'+th+'</tr></thead><tbody id="bau-tbody">'
@@ -3716,21 +3718,31 @@ function bauUnduh_(){
     kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
     if(seq!==_bau.seq||!bauDiLayar_())return;
     if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
-    var nama='bau_'+(d.gabung?'gabungan':bauKunci_(_bau.off).replace('+','p'))+'_'+d.hariIni+'_'+String(tpl.name||'template').replace(/[^A-Za-z0-9_-]+/g,'_');
-    var files=bauBerkas_(h.rows,tpl,fmt,perFile,test,nama,!!d.gabung&&_bau.kolomH);
-    if(!files.length){toast('Semua nomor tersaring. CSV tidak dibuat.',5000);return;}
-    if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" dikeluarkan. Lanjut download '+files.length+' berkas?'))return;
-    var scope=(d.gabung?d.gabung.map(function(p){return p.off;}):[_bau.off]).map(bauLabel_).join('+');
-    var nomor=[],ada={};h.rows.forEach(function(r){var n=normPhone(r.phone);if(n&&!ada[n]){ada[n]=1;nomor.push(n);}});
-    kunci(true);btn.disabled=true;btn.textContent='⏳ Mengecek…';
-    return bauCekDobel_(nomor).then(function(terus){
+    var susun=function(){
+      var nama='bau_'+(d.gabung?'gabungan':bauKunci_(_bau.off).replace('+','p'))+'_'+d.hariIni+'_'+String(tpl.name||'template').replace(/[^A-Za-z0-9_-]+/g,'_');
+      var files=bauBerkas_(h.rows,tpl,fmt,perFile,test,nama,!!d.gabung&&_bau.kolomH);
+      if(!files.length){toast('Semua nomor tersaring. CSV tidak dibuat.',5000);return;}
+      if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" dikeluarkan. Lanjut download '+files.length+' berkas?'))return;
+      var scope=(d.gabung?d.gabung.map(function(p){return p.off;}):[_bau.off]).map(bauLabel_).join('+');
+      var nomor=[],ada={};h.rows.forEach(function(r){var n=normPhone(r.phone);if(n&&!ada[n]){ada[n]=1;nomor.push(n);}});
+      kunci(true);btn.disabled=true;btn.textContent='⏳ Mengecek…';
+      return bauCekDobel_(nomor).then(function(terus){
+        kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
+        if(!terus){toast('Download dibatalkan');return;}
+        if(seq!==_bau.seq||!bauDiLayar_())return;
+        var i=0;(function lanjut(){
+          if(i>=files.length){toast(files.length+' berkas didownload · '+h.rows.length+' pesan');bauCatatBatch_(tpl,fmt,scope,h.rows.length,files.length,nomor);return;}
+          downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);
+        })();
+      });
+    };
+    if(!h.rows.length||!tplNps_(tpl))return susun();
+    kunci(true);btn.disabled=true;btn.textContent='⏳ Mengambil Link NPS…';
+    return npsUntukBaris_(h.rows,function(r){return r.outlet;}).then(function(n){
       kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
-      if(!terus){toast('Download dibatalkan');return;}
-      if(seq!==_bau.seq||!bauDiLayar_())return;
-      var i=0;(function lanjut(){
-        if(i>=files.length){toast(files.length+' berkas didownload · '+h.rows.length+' pesan');bauCatatBatch_(tpl,fmt,scope,h.rows.length,files.length,nomor);return;}
-        downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);
-      })();
+      if(!n||seq!==_bau.seq||!bauDiLayar_())return;
+      h.rows=n.rows.map(function(r){return Object.assign({},r,{npsLink:n.link(r)});});
+      return susun();
     });
   }).catch(function(){kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';toast('⚠ CSV tidak dibuat (galat tak terduga).',6000);});
 }
@@ -3804,7 +3816,7 @@ function isBlastDummyPhone(p){
 var CSV_NEW_HEADER_MAP={
   outletName:'nama_outlet',email:'email',productPackage:'paket',packageTier:'paket_aktif',
   expiryDate:'exp_date',assignedAgent:'nama_agen',agentInitials:'initial_agent',
-  agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone',
+  agentDisplayName:'nama_lengkap_agen',id:'outlet_id',phone:'phone',npsLink:'link_nps',
   bauTagihan:'jumlah_tagihan',bauBulan:'jumlah_bulan',bauVa:'nomor_va',bauDiskon:'diskon',bauHargaNormal:'harga_normal',bauHargaDiskon:'harga_diskon',bauHargaBom:'harga_diskon_bom',bauNoInvoice:'no_invoice',bauTglHapus:'tanggal_akun_dihapus'
 };
 // 13 Nov (operator): kolom B format Baru SELALU nama_outlet. Variabel Nama Outlet template (kalau ada)
@@ -3841,6 +3853,90 @@ function cleanCsvField(s){
 // kebaca. Ini yg bikin email ketutup (Email Outlet "-" nutupin Email User yg valid). Anggap
 // "-"/kosong/whitespace = TIDAK ADA, biar fallback chain jalan.
 function cleanDashVal(v){var s=String(v==null?'':v).trim();return(s==='-'||s==='')?'':s;}
+
+// ── Link NPS per outlet: hanya BACA (GET npsToken). Tidak pernah claimNpsToken atau menulis apa pun ke server.
+// Semua atau tidak sama sekali: satu outlet gagal dua kali, atau Batal = tidak ada CSV. Link yang didapat disimpan di browser.
+var NPS_LINK_KUNCI_='clm_nps_link_v1',NPS_LINK_MAKS_=4000,NPS_SERENTAK_=4,_npsSimpanan=null,_npsJalan=null;
+function tplNps_(t){return!!t&&(t.variableMap||[]).some(function(vm){return vm.field==='npsLink';});}
+function npsIdOutlet_(v){return String(v==null?'':v).trim().replace(/^0+(?=\d)/,'');}
+function npsLinkSah_(u){return typeof u==='string'&&/^https:\/\/nps\.majoo\.id\/form\/[^\s,"'<>]+$/.test(u);}
+function npsSimpanan_(){
+  if(_npsSimpanan)return _npsSimpanan;
+  _npsSimpanan=Object.create(null);
+  try{var o=JSON.parse(localStorage.getItem(NPS_LINK_KUNCI_)||'{}');Object.keys(o||{}).forEach(function(k){if(npsLinkSah_(o[k]))_npsSimpanan[k]=o[k];});}catch(e){}
+  return _npsSimpanan;
+}
+function npsSimpan_(){
+  try{var s=npsSimpanan_(),o={};Object.keys(s).slice(-NPS_LINK_MAKS_).forEach(function(k){o[k]=s[k];});localStorage.setItem(NPS_LINK_KUNCI_,JSON.stringify(o));}catch(e){}
+}
+// '' = outlet belum punya token. Balasan lain (timeout, 500, 200+error, outlet tertukar) = gagal.
+function npsSatu_(id){
+  return _gasGet('npsToken&outletId='+encodeURIComponent(id),60000).then(function(j){
+    if(!j||j.ok!==true||j.error||!('token' in j)||npsIdOutlet_(j.outletId)!==id)throw new Error('balasan');
+    if(!j.token)return'';
+    if(!npsLinkSah_(j.url))throw new Error('bentuk link');
+    return j.url;
+  });
+}
+function npsLapisan_(x,y){
+  var el=document.getElementById('nps-kemajuan');
+  if(!el){
+    el=document.createElement('div');el.id='nps-kemajuan';
+    el.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center';
+    el.innerHTML='<div style="background:var(--sur,#fff);color:var(--tx,#111);border-radius:10px;padding:18px 22px;min-width:260px;text-align:center;font-size:13px">'
+      +'<div id="nps-kemajuan-teks" style="font-weight:600;margin-bottom:6px"></div>'
+      +'<div style="font-size:11px;margin-bottom:12px">Bisa sekitar 20 detik per outlet. Biarkan halaman ini terbuka.</div>'
+      +'<button type="button" class="btn btn-sec" id="nps-batal">Batal</button></div>';
+    document.body.appendChild(el);
+    document.getElementById('nps-batal').onclick=function(){if(_npsJalan)_npsJalan();};
+  }
+  document.getElementById('nps-kemajuan-teks').textContent='Mengambil Link NPS: '+x+' dari '+y+' outlet';
+}
+function npsKumpulkan_(ids){
+  var s=npsSimpanan_(),unik=[],ada={};
+  ids.forEach(function(v){var i=npsIdOutlet_(v);if(i&&!ada[i]){ada[i]=1;unik.push(i);}});
+  var hasil={link:Object.create(null),gagal:false,batal:false};
+  var antre=unik.filter(function(i){if(s[i]){hasil.link[i]=s[i];return false;}return true;});
+  var selesai=unik.length-antre.length;
+  return new Promise(function(beres){
+    var jalan=0,tutup=false;
+    function akhir(){
+      if(tutup)return;tutup=true;_npsJalan=null;npsSimpan_();
+      var el=document.getElementById('nps-kemajuan');if(el&&el.parentNode)el.parentNode.removeChild(el);
+      beres(hasil);
+    }
+    function satu(id){
+      jalan++;
+      npsSatu_(id).catch(function(e){if(tutup)throw e;return npsSatu_(id);}).then(function(url){
+        if(url){s[id]=url;hasil.link[id]=url;}
+        jalan--;selesai++;
+        if(!tutup){npsLapisan_(selesai,unik.length);lanjut();}
+      },function(){if(!tutup){hasil.gagal=true;akhir();}});
+    }
+    function lanjut(){
+      if(tutup)return;
+      if(!antre.length&&!jalan){akhir();return;}
+      while(jalan<NPS_SERENTAK_&&antre.length)satu(antre.shift());
+    }
+    if(antre.length){_npsJalan=function(){hasil.batal=true;akhir();};npsLapisan_(selesai,unik.length);}
+    lanjut();
+  });
+}
+// Dipakai dua jalur CSV. null = CSV tidak dibuat (sudah diberi tahu); selain itu baris yang punya link + pengambil linknya.
+function npsUntukBaris_(rows,idDari){
+  return npsKumpulkan_(rows.map(idDari)).then(function(h){
+    if(h.batal){toast('Dibatalkan. Tidak ada CSV.',4000);return null;}
+    if(h.gagal){toast('⚠ Link NPS gagal diambil (sudah dicoba ulang). Tidak ada CSV. Coba lagi; link yang sudah didapat tersimpan.',8000);return null;}
+    var link=function(r){return h.link[npsIdOutlet_(idDari(r))]||'';};
+    var ada=rows.filter(link);
+    if(!ada.length){toast('Tidak ada outlet terpilih yang punya Link NPS. Tidak ada CSV.',7000);return null;}
+    if(ada.length<rows.length){
+      var tanpa={};rows.forEach(function(r){if(!link(r))tanpa[npsIdOutlet_(idDari(r))]=1;});
+      if(!confirm(Object.keys(tanpa).length+' outlet ('+(rows.length-ada.length)+' pesan) belum punya Link NPS dan TIDAK masuk berkas.\nLanjut dengan '+ada.length+' pesan?'))return null;
+    }
+    return{rows:ada,link:link};
+  });
+}
 
 function downloadCSV(content,filename){
   const blob=new Blob(['﻿'+content],{type:'text/csv;charset=utf-8;'});
@@ -14913,6 +15009,7 @@ function openCsvModal(){
   // gagal (network/timeout) JANGAN block download -- ini backup, bukan gate keras.
   var _downloadBtn=document.getElementById('csv-download-btn');
   var _downloadBtnDefaultText=_downloadBtn.textContent;
+  var _npsDari=null; // Link NPS per baris, terisi hanya bila template memakainya
   var candidatePhones=Array.from(new Set(filteredRows.map(function(row){return normPhone(row.phone);}).filter(Boolean)));
   var _nomorAsal=filteredRows;
   _downloadBtn.onclick=function(){
@@ -14958,9 +15055,19 @@ function openCsvModal(){
       if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
       if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" (di luar H-14 s.d. H+8) dikeluarkan. Sisa '+h.rows.length+' baris. Lanjut download?'))return;
       if(!h.rows.length){toast('Semua nomor terpilih tersaring preferensi. CSV tidak dibuat.',5000);return;}
-      filteredRows=h.rows;
-      candidatePhones=Array.from(new Set(filteredRows.map(function(row){return normPhone(row.phone);}).filter(Boolean)));
-      runCheckThenDownload();
+      var terus=function(rows){
+        filteredRows=rows;
+        candidatePhones=Array.from(new Set(filteredRows.map(function(row){return normPhone(row.phone);}).filter(Boolean)));
+        runCheckThenDownload();
+      };
+      _npsDari=null;
+      if(!tplNps_(tpl)){terus(h.rows);return;}
+      _downloadBtn.disabled=true;_downloadBtn.textContent='⏳ Mengambil Link NPS...';
+      return npsUntukBaris_(h.rows,function(row){return row.record.outletId;}).then(function(n){
+        _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;applyCsvFmtUi();
+        if(!n||_nomorSeq!==_nomorCsvSeq||!_modal.classList.contains('open'))return;
+        _npsDari=n.link;terus(n.rows);
+      });
     }).catch(function(){
       _downloadBtn.disabled=false;_downloadBtn.textContent=_downloadBtnDefaultText;
       toast('⚠ CSV tidak dibuat (galat tak terduga). Muat ulang halaman lalu coba lagi.',6000);
@@ -14984,6 +15091,7 @@ function openCsvModal(){
         else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(meTest);
         else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(meTest);
         else if(vm.field==='assignedAgent')val=meTest;
+        else if(vm.field==='npsLink')val=_npsDari&&filteredRows.length?_npsDari(filteredRows[0]):'[TEST]';
         else val='[TEST]';
         return cleanCsvField(val);
       });
@@ -14997,6 +15105,7 @@ function openCsvModal(){
         if(vm.field==='custom')val=vm.label;
         else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(rec.assignedAgent);
         else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(rec.assignedAgent);
+        else if(vm.field==='npsLink')val=_npsDari?_npsDari(row):'';
         else val=fmtTplVal(rec[vm.field]);
         return cleanCsvField(val);
       });
@@ -15030,6 +15139,7 @@ function openCsvModal(){
           else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(meTest);
           else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(meTest);
           else if(vm.field==='assignedAgent')val=meTest;
+          else if(vm.field==='npsLink')val=_npsDari&&filteredRows.length?_npsDari(filteredRows[0]):'[TEST]';
           else val='[TEST]';
           return cleanCsvField(val);
         });
@@ -15042,6 +15152,7 @@ function openCsvModal(){
           if(vm.field==='custom')val=vm.label;
           else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(rec.assignedAgent);
           else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(rec.assignedAgent);
+          else if(vm.field==='npsLink')val=_npsDari?_npsDari(row):'';
           else val=fmtTplVal(rec[vm.field]);
           return cleanCsvField(val);
         });
@@ -15100,6 +15211,7 @@ function buildMsg(tpl,rec){
     if(vm.field==='custom')val=vm.label;
     else if(vm.field==='agentInitials')val=AgentsConfig.getInitials(rec.assignedAgent);
     else if(vm.field==='agentDisplayName')val=AgentsConfig.getDisplayName(rec.assignedAgent);
+    else if(vm.field==='npsLink')val='[Link NPS]';
     else val=fmtTplVal(rec[vm.field]);
     msg=msg.replace(new RegExp('\\{\\{'+vm.varNum+'\\}\\}','g'),val);
   });
