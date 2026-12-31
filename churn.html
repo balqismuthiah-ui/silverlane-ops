@@ -3146,7 +3146,7 @@ function bauGabungRingkas_(per){
   return per.map(function(x){
     var d=x.p.d;
     return'<div style="margin-top:8px;border-top:1px dashed var(--bdr);padding-top:6px"><strong>'+bauLabel_(x.p.off)+'</strong> · expired '+bauHtml_(bauTanggal_(d.expired))+' · '+bauHtml_(bauAturTeks_(x.p.off))+': <strong>'+x.n+'</strong> baris'
-      +(x.potensi?' ('+x.potensi+' di luar potensi tersimpan)':'')+(x.agen?bauBatasAgenHtml_(x.agen):bauSebabHtml_(d))+'</div>';
+      +(x.potensi?' ('+x.potensi+' di luar potensi tersimpan)':'')+(x.agen?bauBatasAgenHtml_(x.agen,d.expired):bauSebabHtml_(d))+'</div>';
   }).join('')+(ganda?'<div style="margin-top:6px;color:var(--red,#dc2626)">'+ganda+' outlet muncul di lebih dari satu H. Cek dulu sebelum mengirim.</div>':'');
 }
 // ── Agen. Periode hanya yang dibuka leader; saklar checkpoint H-3/H+2/H+8, saklar bulan, dan saklar Jan27 tetap berlaku. ──
@@ -3520,7 +3520,7 @@ function bauKerangka_(periode,sup,gab,tunggu){
   if(x){
     ket+='<div style="margin-top:4px">'+(d.gabung?bauGabungRingkas_(x.per)
       :'<div>Expired <strong>'+bauHtml_(bauTanggal_(d.expired))+'</strong>: '+d.bagian.map(function(b){return bauHtml_(b.tab)+' '+b.baris.length+' outlet';}).join(' · ')+'</div>'
-        +(x.batasAgen?bauBatasAgenHtml_(x.batasAgen.sebab):bauSebabHtml_(d)))+'</div>'
+        +(x.batasAgen?bauBatasAgenHtml_(x.batasAgen.sebab,d.expired):bauSebabHtml_(d)))+'</div>'
       +'<div style="margin-top:4px">Siap kirim: <strong>'+x.hasil.rows.length+'</strong> pesan ('+x.hasil.alternatif+' ke nomor alternatif). Dikeluarkan: '+x.hasil.buang.internal+' internal/GC, '+x.hasil.buang.tidakSah+' nomor tidak sah, '+x.hasil.buang.sama+' dobel.</div>';
     if(x.basi.length)peringatan.push(blastMerah_('Tab '+x.basi.map(function(b){return bauHtml_(b.tab);}).join(', ')+' belum bertanggal hari ini: CSV tidak bisa dibuat.')),
       ket+='<div>Tab belum bertanggal '+bauHtml_(d.hariIni)+'. Segarkan sheet lalu muat lagi.</div>';
@@ -3549,10 +3549,14 @@ function bauKerangka_(periode,sup,gab,tunggu){
     }
   }
   // Agen: hanya outlet yang benar-benar belum ada di datanya yang naik ke peringatan; milik agen lain tetap di Rincian.
-  var hilang={};
-  (!x?[]:d.gabung?x.per.map(function(p){return p.agen;}):[x.batasAgen&&x.batasAgen.sebab]).forEach(function(s){if(s)Object.keys(s.hilang).forEach(function(o){hilang[o]=1;});});
+  // Tombol Sync hanya untuk yang bisa diisi Sync 2027; expired 2026 tidak disuruh klik Sync.
+  var hilang={},hilangBisa={};
+  (!x?[]:d.gabung?x.per.map(function(p){return[p.agen,p.p.d.expired];}):[[x.batasAgen&&x.batasAgen.sebab,d.expired]]).forEach(function(s){
+    if(s[0])Object.keys(s[0].hilang).forEach(function(o){hilang[o]=1;if(y27BisaSync_(s[1]))hilangBisa[o]=1;});
+  });
   hilang=Object.keys(hilang).length;
-  if(hilang)peringatan.push('⚠ '+hilang+' outlet belum ada di data Anda, klik Sync dulu.');
+  var bisa=Object.keys(hilangBisa).length;
+  if(hilang)peringatan.push('⚠ '+hilang+' outlet belum ada di data Anda'+(!bisa?'.':(bisa===hilang?', klik Sync dulu.':' ('+bisa+' expired 2027: klik Sync).')+y27SyncPerHtml_()));
   if(sup&&!_bau.atur&&_bau.aturGalat){
     peringatan.push(blastMerah_('<strong>⚠ Pengaturan program GAGAL dimuat.</strong> Aturan bawaan dipakai.')+' <button type="button" class="btn btn-sec" id="bau-atur-ulang2"'+BLAST_TOMBOL_KECIL_+'>Coba lagi</button>');
     ket+='<div>Pengaturan program gagal dimuat: termin, potensi, template, dan izin agen yang tersimpan belum dipakai.</div>';
@@ -3613,8 +3617,8 @@ function bauSebabHtml_(d){
     +(d.jadiBulanan?'<div style="color:var(--tx2)">'+bauHtml_(d.jadiBulanan)+' baris "Tahunan" ditagih harga 1 bulan, jadi diperlakukan Bulanan.</div>':'')
     +'<div style="font-size:11px;color:var(--tx3)">Pembayaran dicek sejak '+bauHtml_(d.batasBayar)+' (data renewal sampai '+bauHtml_(d.bayarTerbaru)+'). Data [Raw] diperbarui sekali sehari.</div>';
 }
-function bauBatasAgenHtml_(x){
-  var y=[[x.data,'belum ada di data Anda (klik Sync dulu)'],[x.lain,'milik agen lain'],[x.tanpa,'belum ada agennya'],[x.saklar,'belum dibuka leader'],[x.potensi,'potensi belum dibuka leader'],[x.bulanan,'bulanan belum dibuka leader untuk dikirim']].filter(function(a){return a[0];}).map(function(a){return a[0]+' '+a[1];});
+function bauBatasAgenHtml_(x,expired){
+  var y=[[x.data,'belum ada di data Anda'+(y27BisaSync_(expired)?' (klik Sync dulu)':'')],[x.lain,'milik agen lain'],[x.tanpa,'belum ada agennya'],[x.saklar,'belum dibuka leader'],[x.potensi,'potensi belum dibuka leader'],[x.bulanan,'bulanan belum dibuka leader untuk dikirim']].filter(function(a){return a[0];}).map(function(a){return a[0]+' '+a[1];});
   return y.length?'<div style="color:var(--tx2)">Pesan tidak ditampilkan: '+bauHtml_(y.join(', '))+'.</div>':'';
 }
 // Baris pertama (tanggal) dikunci saat digulir ke bawah. Kolom label dikunci saat digeser: lebarnya tetap (menyempit di ponsel), tiap kolom mulai sesudah kolom di kirinya.
@@ -4523,6 +4527,22 @@ function y27ToolbarHtml_(sel,id){
   return h;
 }
 var _y27Gen=0;
+// 31 Des (operator): tombol Sync di samping peringatan data 2027. Tanpa id ("sync-y27-btn" sudah dipakai di "⚙ Opsi CSV").
+// y27BisaSync_ hanya true bila tanggal expired itu memang dimuat oleh syncY27().
+var _y27DariPer=false; // sync dimulai dari tombol peringatan: tombolnya tetap tampil sampai selesai
+function y27BisaSync_(expired){
+  var s=String(expired||'');
+  if(!y27Visible_()||s.slice(0,4)!=='2027')return false;
+  var muat=y27PakaiJendela_()?(_idbUsable?y27Jendela_():[y27BulanKini_()]):['Jan27'];
+  return muat.indexOf(Y27_BULAN_[Number(s.slice(5,7))-1])>=0;
+}
+function y27SyncPerTeks_(){return _y27Syncing?'⏳ '+y27NamaSync_()+(_y27Muat?' '+_y27Muat.mon+' ('+_y27Muat.i+'/'+_y27Muat.n+')':' berjalan…'):'📥 '+y27NamaSync_();}
+function y27SyncPerHtml_(){return' <button type="button" class="btn btn-blu y27-sync-per"'+(_y27Syncing?' disabled':'')+BLAST_TOMBOL_KECIL_+'>'+y27SyncPerTeks_()+'</button>';}
+function y27SyncKlik_(dariPer){
+  if(!_y27Syncing)_y27DariPer=dariPer;
+  syncY27();
+  Array.prototype.forEach.call(document.querySelectorAll('.y27-sync-per'),function(b){b.disabled=_y27Syncing;b.textContent=y27SyncPerTeks_();});
+}
 function syncY27(){
   if(!y27Visible_())return;
   if(_y27Syncing){toast('⏳ '+y27NamaSync_()+' sedang berjalan — tunggu sampai selesai.',3000);return;} // 27 Okt (paket, temuan 4): klik saat berjalan tidak lagi diam
@@ -11571,6 +11591,8 @@ function blastDipilihTeks_(rows){
 function blastDipilihGambar_(){var e=document.getElementById('blast-dipilih');if(e)e.innerHTML=blastDipilihTeks_(_v29.rows);}
 function blastSiapGambar_(rows){var e=document.getElementById('blast-siap');if(e)e.textContent=rows.filter(blastBolehPilih_).length;}
 function blastKet_(ringkas,judul,peringatan,rinci){
+  if(!_y27Syncing)_y27DariPer=false;
+  else if(_y27DariPer&&peringatan.join('').indexOf('y27-sync-per')<0)peringatan=[y27SyncPerHtml_()].concat(peringatan);
   return'<div id="ket-ringkas" title="'+bauHtml_(judul)+'" style="height:18px;line-height:18px;margin-bottom:4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">'+ringkas+'</div>'
     +'<div id="ket-peringatan" style="height:44px;line-height:22px;overflow-y:auto">'+peringatan.map(function(p){return'<span style="margin-right:12px">'+p+'</span>';}).join('')+'</div>'
     +'<div style="height:24px;margin-top:4px"><button type="button" class="btn btn-sec" id="blast-rinci-btn" style="font-size:11px;padding:2px 8px">'+(_v29.rinci?'▾':'▸')+' Rincian</button></div>'
@@ -11614,7 +11636,7 @@ function blastKetUtama_(rows,isSup){
   rinci+='<div id="aturan-info" style="margin-top:4px">'+aturan.replace(/ ?<button[^>]*id="tagihan-ulang"[^>]*>[^<]*<\/button>/,'')+'</div>';
   if(y27Visible_()){
     var i27=blastInfo27_(Store.get(),Auth.getActive(),isSup);
-    if(i27.indexOf('⚠')===0)peringatan.push('⚠ Kasus 2027 belum ada di browser ini: tekan '+y27NamaSync_()+' di "⚙ Opsi CSV".');
+    if(i27.indexOf('⚠')===0)peringatan.push('⚠ Kasus 2027 belum ada di browser ini.'+y27SyncPerHtml_());
     else if(i27.indexOf('belum dibuka')>=0)peringatan.push(i27);
     rinci+='<div style="margin-top:4px">'+i27+'</div>';
   }
@@ -17430,7 +17452,8 @@ tabContent.addEventListener('click',function(e){
   else if(tgt.id==='sync-assign-btn')syncAssignOnly();
   else if(tgt.id==='sync-data-self-btn')syncDataSelfMultiMonth();
   else if(tgt.id==='sync-y27-all-btn')syncY27Semua();
-  else if(tgt.id==='sync-y27-btn')syncY27(); // 26 Okt: Sync Jan27 (data + penugasan) // 18 Agu: gantiin tombol 'sync-assign-self-btn' lama (dihapus, redundan)
+  else if(tgt.id==='sync-y27-btn')y27SyncKlik_(false); // 26 Okt: Sync Jan27 (data + penugasan) // 18 Agu: gantiin tombol 'sync-assign-self-btn' lama (dihapus, redundan)
+  else if(tgt.classList&&tgt.classList.contains('y27-sync-per'))y27SyncKlik_(true); // 31 Des: tombol di peringatan
   else if(tgt.classList&&tgt.classList.contains('ws-th-sort'))wsSortHeaderClick(tgt.dataset.sort); // 7 Okt: ganti dari tombol khusus Exp(Historical) ke klik-header generik
   else if(tgt.id==='sync-resp-btn')syncResponsesOnly();
   else if(tgt.id==='sync-upsell-btn')syncUpsellOnly();
