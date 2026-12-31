@@ -2993,7 +2993,7 @@ var _nomorCsvSeq=0;
 var BAU_PERIODE_=[-14,-7,-5,-3,1,2,7,8];
 // Bawaan per periode (disetujui operator 26 Des). Yang disimpan leader di server menggantikannya.
 var BAU_ATUR_BAWAAN_={'h-14':{termin:'Tahunan'},'h-7':{termin:'Tahunan',crm:true},'h-5':{termin:'Bulanan'}};
-var _bau={off:-14,termin:'Tahunan',crm:false,agen:false,atur:null,aturMuat:false,aturGalat:false,muatLap:false,galatLap:'',seqLap:0,data:null,lap:null,seq:0,galat:'',muat:'',tplId:'',fmt:'',perFile:'50',test:'',cadangan:'',lepas:{},membuat:false,sembunyiLunas:true,sembunyiNeg:true,tampil:[],gabung:false,pilih:[],hariIni:false,kolomH:false};
+var _bau={off:-14,termin:'Tahunan',crm:false,agen:false,atur:null,aturMuat:false,aturGalat:false,muatLap:false,galatLap:'',seqLap:0,data:null,lap:null,seq:0,galat:'',muat:'',tplId:'',fmt:'',perFile:'50',test:'',cadangan:'',centang:{},cari:'',lihat:[],membuat:false,sembunyiLunas:true,sembunyiNeg:true,tampil:[],gabung:false,pilih:[],hariIni:false,kolomH:false};
 function bauHtml_(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 // Sel yang diawali = + - @ tidak boleh dibaca sebagai rumus saat CSV dibuka.
 function bauSel_(v){var t=cleanCsvField(v);return /^[=+\-@]/.test(t)&&!/^[+\-]?[\d. ]+$/.test(t)?"'"+t:t;}
@@ -3041,7 +3041,7 @@ function bauIsiAtur_(off){
 function bauExpired_(off){return new Date(Date.now()+25200000-off*86400000).toISOString().slice(0,10);}
 function bauTanggal_(iso){var d=new Date(iso+'T00:00:00Z');return['Min','Sen','Sel','Rab','Kam','Jum','Sab'][d.getUTCDay()]+' '+d.getUTCDate()+' '+['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'][d.getUTCMonth()]+' '+d.getUTCFullYear();}
 // Ganti periode/termin: daftar lama dibuang supaya tidak terkirim dengan pilihan baru.
-function bauBuangDaftar_(){_bau.data=null;_bau.cadangan='';_bau.lepas={};_bau.seq++;_bau.muat='';_bau.galat='';}
+function bauBuangDaftar_(){_bau.data=null;_bau.cadangan='';_bau.centang={};_bau.cari='';_bau.seq++;_bau.muat='';_bau.galat='';}
 function bauPilihPeriode_(off){
   var a=bauIsiAtur_(off);
   _bau.off=off;_bau.termin=a.termin;_bau.crm=!!a.crm;_bau.agen=!!a.agen;_bau.tplId=a.tpl||'';
@@ -3059,27 +3059,10 @@ function bauAturMuat_(){
     if(bauDiLayar_())renderBau();else if(currentTab==='blast')blastProgramGambar_();
   }).catch(function(){_bau.aturMuat=false;_bau.aturGalat=true;blastAntre=false;if(bauDiLayar_())renderBau();else if(currentTab==='blast')blastProgramGambar_();});
 }
-// Beda dari yang tersimpan (yang juga dipakai agen) untuk periode yang sedang dipilih.
-function bauAturBeda_(){
-  if(!_bau.atur)return false;
-  var a=bauIsiAtur_(_bau.off),u=function(x){return(x||[]).slice().sort().join('|');};
-  return _bau.termin!==a.termin||!!_bau.crm!==!!a.crm||!!_bau.agen!==!!a.agen||u(bauHwcz)!==u(a.hwcz)||(_bau.tplId||'')!==(a.tpl||'');
-}
-function bauTandaAtur_(){var e=document.getElementById('bau-belum');if(e)e.style.display=bauAturBeda_()?'':'none';}
 // Server membalas {} juga saat GAGAL membaca pengaturan: jangan menulis di atasnya.
 function bauAturSegar_(f){
   if(!f.atur||(!Object.keys(f.atur).length&&Object.keys(_bau.atur||{}).length))throw new Error('server membalas pengaturan kosong, muat ulang halaman');
   return Object.assign({},f.atur);
-}
-function bauAturSimpan_(){
-  if(!_bau.atur){toast('Pengaturan tersimpan belum termuat (server belum diperbarui atau koneksi gagal).',6000);return;}
-  var k=bauKunci_(_bau.off),label=bauLabel_(_bau.off);
-  var isi={termin:_bau.termin,crm:!!_bau.crm,agen:!!_bau.agen,hwcz:bauHwcz.slice(),tpl:_bau.tplId||''};
-  // Halaman yang lama terbuka tidak boleh menimpa periode lain: baca yang terbaru tepat sebelum menyimpan.
-  bauPanggil_({action:'bauAtur'}).then(function(f){
-    var semua=bauAturSegar_(f);semua[k]=isi;
-    return bauPanggil_({action:'bauAtur',atur:semua}).then(function(j){_bau.atur=j.atur||semua;_aturBlast.atur=_bau.atur;toast('Pengaturan '+label+' disimpan.',4000);bauTandaAtur_();});
-  }).catch(function(e){toast('⚠ Pengaturan TIDAK tersimpan: '+String(e&&e.message||e),6000);});
 }
 function bauRingkas_(n,tpl){
   var g=_bau.data&&_bau.data.gabung;
@@ -3108,7 +3091,7 @@ function bauGabungUbah_(){bauTermin=[];bauPaket=[];bauHwcz=[];bauResp=[];bauAgen
 function bauMuatGabung_(){
   var offs=_bau.pilih.slice().sort(function(a,b){return a-b;});
   if(!offs.length){toast('Pilih dulu H yang mau digabung.',4000);return;}
-  var seq=++_bau.seq,bagian=[],i=0;_bau.galat='';_bau.data=null;_bau.lepas={};_cekNomor.waktu=0;cekNomorMuat_();
+  var seq=++_bau.seq,bagian=[],i=0;_bau.galat='';_bau.data=null;_bau.centang={};_bau.cari='';_cekNomor.waktu=0;cekNomorMuat_();
   var gambar=function(){if(bauDiLayar_())renderBau();};
   var lanjut=function(){
     if(seq!==_bau.seq)return;
@@ -3270,7 +3253,15 @@ function bauGambarSaring_(){
   var b=n&&document.querySelector('#bau-saring .msel[data-msel="'+n+'"]');
   if(b){b.classList.add('open');b.querySelector('.msel-panel').scrollTop=g;}
 }
-function bauDipilih_(rows){return rows.filter(function(r){return!_bau.lepas[r.kunci];});}
+function bauDipilih_(rows){return rows.filter(function(r){return!!_bau.centang[r.kunci];});}
+// Kotak cari daftar tagihan hanya menyaring TAMPILAN: baris bercentang yang tersembunyi karena pencarian tetap ikut CSV (disebut di layar).
+function bauCari_(rows){var q=String(_bau.cari||'').trim().toLowerCase();return q?rows.filter(function(r){return(String(r.outlet)+'\n'+String((r.f||{}).full_name||'')+'\n'+String(r.phone)).toLowerCase().indexOf(q)>=0;}):rows;}
+function bauCariInfo_(rows,lihat){
+  if(!String(_bau.cari||'').trim())return'';
+  var ada={};lihat.forEach(function(r){ada[r.kunci]=1;});
+  var sembunyi=bauDipilih_(rows).filter(function(r){return!ada[r.kunci];}).length;
+  return lihat.length+' dari '+rows.length+' baris cocok'+(sembunyi?' · '+sembunyi+' baris bercentang tidak terlihat (tetap ikut CSV)':'');
+}
 function bauPakaiAgen_(tpl){return!!tpl&&(tpl.variableMap||[]).some(function(vm){return BAU_AGEN_[vm.field]===1;});}
 // null = variabel ini tidak ada di program terpilih.
 function bauNilai_(vm,r){
@@ -3344,7 +3335,7 @@ function bauPanggil_(payload){
 }
 function bauMuat_(apa){
   if(apa==='lap'){bauLapMuat_();return;}
-  var seq=++_bau.seq;_bau.galat='';_bau.muat='wo';_bau.data=null;_bau.lepas={};_cekNomor.waktu=0;cekNomorMuat_();
+  var seq=++_bau.seq;_bau.galat='';_bau.muat='wo';_bau.data=null;_bau.centang={};_bau.cari='';_cekNomor.waktu=0;cekNomorMuat_();
   renderBau();
   var off=_bau.off,awal=Auth.isSuperior()?Promise.resolve():bauPanggil_({action:'bauAtur'}).then(function(j){
     _bau.atur=j.atur||{};var a=bauIsiAtur_(off);_bau.termin=a.termin;_bau.crm=!!a.crm;
@@ -3403,13 +3394,13 @@ function bauSelBlast_(r,peta){
 function bauDaftarHtml_(rows,tpl){
   var vms=tpl?tpl.variableMap||[]:[],agen=bauPakaiAgen_(tpl);
   var gab=!!(_bau.data&&_bau.data.gabung);
-  var th='<th><input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(bauDipilih_(rows).length===rows.length?' checked':'')+'></th>'+(gab?'<th>H</th>':'')+'<th>ID</th><th>Nama Outlet</th><th>Nomor HP</th><th>Agen (Inisial)</th><th>Termin</th><th>Paket</th><th>HWCZ</th><th>Respon</th><th>Last Blast</th>'
+  var th='<th><input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(rows.length&&bauDipilih_(rows).length===rows.length?' checked':'')+'></th>'+(gab?'<th>H</th>':'')+'<th>ID</th><th>Nama Outlet</th><th>Nomor HP</th><th>Agen (Inisial)</th><th>Termin</th><th>Paket</th><th>HWCZ</th><th>Respon</th><th>Last Blast</th>'
     +vms.map(function(vm){return'<th>'+bauHtml_('{{'+vm.varNum+'}} '+(vm.field==='custom'?'teks':bauNamaField_(vm.field)))+'</th>';}).join('');
   var tandaKirim=bauTandaBlast_();
   var tr=rows.map(function(r,i){
     var tanpa=!r.agenAsli;
     var tandaAgen=tanpa?'<span class="badge badge-org" style="font-size:10px">'+(r.agenNonaktif?'agen nonaktif':r.adaData?'tanpa agen':'tidak ada di data dashboard')+'</span>'+(r.agen?' → '+bauHtml_(AgentsConfig.getInitials(r.agen)):''):bauHtml_(AgentsConfig.getInitials(r.agen));
-    return'<tr'+(tanpa&&agen&&!r.agen?' style="background:rgba(220,38,38,.07)"':'')+'><td><input type="checkbox" class="bau-chk" data-i="'+i+'"'+(_bau.lepas[r.kunci]?'':' checked')+(_bau.membuat?' disabled':'')+'></td>'
+    return'<tr'+(tanpa&&agen&&!r.agen?' style="background:rgba(220,38,38,.07)"':'')+'><td><input type="checkbox" class="bau-chk" data-i="'+i+'"'+(_bau.centang[r.kunci]?' checked':'')+(_bau.membuat?' disabled':'')+'></td>'
       +(gab?'<td>'+bauLabel_(r.off)+'</td>':'')+'<td>'+bauHtml_(r.outlet)+'</td><td>'+bauHtml_((r.f||{}).full_name||'—')+'</td>'
       +'<td class="phone-full">'+bauHtml_(r.phone)+(r.alt?' <span class="badge badge-gray" style="font-size:10px">alternatif</span>':'')+(r.dariCek?' <span class="badge badge-gray" style="font-size:10px">Cek Nomor</span>':'')+'</td>'
       +'<td>'+tandaAgen+'</td>'
@@ -3471,7 +3462,13 @@ function bauIsiHtml_(){
     +'<button class="btn btn-pri" id="bau-csv"'+(tpl&&pilih.length&&!masalah.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Buat CSV</button>'
     +(Auth.isSuperior()?'<button class="btn btn-sec" id="bau-rekap"'+(pilih.length&&(_cekNomor.status==='ok'||_cekNomor.status==='gagal')?'':' disabled')+'>⬇ Rekap</button>':'')+'</div>'
     +'<div style="font-size:11px;color:var(--tx3);margin-top:6px">Nomor yang sama di beberapa outlet dipecah ke berkas terpisah. Nomor test hanya di berkas pertama. Nomor "Stop" dicek saat tombol ditekan. "Per berkas" berlaku untuk format Lama.</div>';
-  return out+'</div>'+bauDaftarHtml_(t.rows,tpl);
+  var lihat=bauCari_(t.rows),mati=_bau.membuat?' disabled':'';_bau.lihat=lihat;
+  return out+'</div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">'
+    +'<input class="fsearch" type="search" id="bau-cari" placeholder="🔍 Cari nama outlet / ID / nomor HP..." value="'+bauHtml_(_bau.cari)+'">'
+    +'<button class="btn btn-sec" id="bau-pilih-semua"'+mati+'>Pilih semua</button><button class="btn btn-sec" id="bau-batal"'+mati+'>Batal</button>'
+    +'<span id="bau-cari-info" style="font-size:11px;color:var(--tx3)">'+bauCariInfo_(t.rows,lihat)+'</span></div>'
+    +'<div id="bau-daftar">'+bauDaftarHtml_(lihat,tpl)+'</div>';
 }
 var BAU_SEBAB_=[['sudahBayar','sudah bayar'],['bukanRenewal','bukan renewal'],['bukanBelumBayar','status bukan Belum Bayar'],['flag','flagging'],['tandaDemoHapusUlang','demo/dihapus/recurring'],['forceActivation','force activation'],['bedaTermin','beda termin'],['bukanCrm','tidak ada di CRM Billing'],['potensi','potensi belum dibuka'],['tagihanBedaDurasi','tagihan tidak cocok durasinya (ditahan)'],['tanpaNomor','tanpa nomor'],['dobel','dobel']];
 function bauSebabHtml_(d){
@@ -3509,7 +3506,6 @@ function bauLaporanHtml_(){
 function renderBau(){
   var el=bauWadah_();if(!el)return;
   if(currentTab==='blast')blastProgramGambar_();
-  if(currentTab==='blast'&&blastBau&&blastAtur){renderProgramTabel_();return;}
   bauAturMuat_();
   var sup=Auth.isSuperior(),periode=BAU_PERIODE_.filter(function(o){return!programTerhapus_(_bau.atur,o);});
   if(!sup){
@@ -3524,66 +3520,67 @@ function renderBau(){
   }
   var tunggu=_bau.aturMuat&&!_bau.atur,khusus=BAU_PERIODE_.indexOf(_bau.off)<0,kunci=_bau.membuat||tunggu?' disabled':'',gab=_bau.gabung;
   if(gab&&!sup)_bau.pilih=_bau.pilih.filter(function(o){return periode.indexOf(o)>=0;});
+  var aktif=document.activeElement,kursor=aktif&&aktif.id==='bau-cari'?aktif.selectionStart:null;
   el.innerHTML='<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><strong style="font-size:16px;margin-right:6px">📣 Program Blast</strong>'
     +(currentTab==='blast'&&!gab?[]:periode).map(function(o){return'<button class="btn '+((gab?_bau.pilih.indexOf(o)>=0:o===_bau.off)?'btn-pri':'btn-sec')+' bau-periode" data-off="'+o+'"'+kunci+'>'+bauLabel_(o)+'</button>';}).join('')
     +(!sup?'</div>':'<span style="margin-left:8px;font-size:12px">Lainnya: <select id="bau-arah"'+kunci+'><option value="-1"'+(_bau.off<0?' selected':'')+'>H-</option><option value="1"'+(_bau.off>=0?' selected':'')+'>H+</option></select>'
     +'<input type="number" id="bau-angka" min="0" max="60" value="'+(khusus?Math.abs(_bau.off):'')+'" style="width:64px"'+kunci+'> <button class="btn btn-sec" id="bau-pakai"'+kunci+'>Pakai</button></span></div>')
-    +'<div style="font-size:13px;margin-bottom:6px"><label><input type="checkbox" id="bau-gabung"'+(gab?' checked':'')+kunci+'> Gabung beberapa H</label></div>'
     +(gab?'<div style="font-size:13px;margin-bottom:6px">Dipilih: <strong>'+(_bau.pilih.length?_bau.pilih.slice().sort(function(a,b){return a-b;}).map(function(o){return bauHtml_(bauAturTeks_(o));}).join(' · '):'belum ada')+'</strong>. Klik tombol H untuk menambah atau membuang; tiap H memakai pengaturan tersimpannya.</div>'
       +(sup?'<div style="font-size:13px;margin-bottom:6px">Atau rentang tanggal expired <input type="date" id="bau-dari"'+kunci+'> s.d. <input type="date" id="bau-sampai"'+kunci+'> <button class="btn btn-sec" id="bau-rentang"'+kunci+'>Pakai rentang</button></div>':'')
     :'<div style="font-size:13px;margin-bottom:6px">Periode <strong>'+bauLabel_(_bau.off)+'</strong>: outlet yang expired <strong>'+bauHtml_(bauTanggal_(bauExpired_(_bau.off)))+'</strong></div>')
-    +(gab?'<div style="margin-bottom:6px"><button class="btn btn-pri" id="bau-ambil"'+kunci+'>Ambil daftar gabungan</button></div>':''
+    +(sup&&!_bau.atur&&_bau.aturGalat?'<div style="font-size:13px;margin-bottom:6px;color:var(--red,#dc2626)"><strong>⚠ Pengaturan program GAGAL dimuat.</strong> Memakai aturan bawaan: termin, potensi, template, dan izin agen yang tersimpan belum dipakai. <button class="btn btn-sec" id="bau-atur-ulang2">Coba lagi</button></div>':'')
     +'<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px;font-size:13px">'
-    +(!sup?'<span>Termin: <strong>'+bauHtml_(_bau.termin)+(_bau.crm?' · hanya Ada di CRM Billing':'')+'</strong></span><button class="btn btn-pri" id="bau-ambil"'+kunci+'>Ambil daftar</button></div>':'<label>Termin <select id="bau-termin"'+kunci+'>'+['Semua','Tahunan','Bulanan'].map(function(t){return'<option value="'+t+'"'+(t===_bau.termin?' selected':'')+'>'+t+'</option>';}).join('')+'</select></label>'
-    +'<label><input type="checkbox" id="bau-crm"'+(_bau.crm?' checked':'')+kunci+'> Hanya yang "Ada di CRM Billing"</label>'
-    +'<button class="btn btn-pri" id="bau-ambil"'+kunci+'>Ambil daftar</button>'
-    +'<label><input type="checkbox" id="bau-agen"'+(_bau.agen?' checked':'')+kunci+'> Boleh dipakai agen</label>'
-    +'<button class="btn btn-sec" id="bau-simpan-atur"'+kunci+'>Simpan pengaturan '+bauLabel_(_bau.off)+'</button><span id="bau-belum" style="font-size:12px;color:var(--red,#dc2626)'+(bauAturBeda_()?'':';display:none')+'">● belum disimpan</span></div>'
-    +'<div style="font-size:11px;color:var(--tx3);margin-bottom:6px">Tombol "Simpan pengaturan" menyimpan: termin, CRM, potensi (HWCZ) di saringan, template, dan izin agen. Agen hanya melihat periode yang dicentang.'+(bauCpTutup_(_bau.off)?' <strong>Program '+bauLabel_(_bau.off)+' sedang ditutup untuk agen di tab Blast WABA.</strong>':'')+'</div>'))
+    +(gab?'':'<span>Termin: <strong>'+bauHtml_(_bau.termin)+(_bau.crm?' · hanya Ada di CRM Billing':'')+'</strong></span>'+(sup?'<span style="font-size:11px;color:var(--tx3)">termin, CRM, potensi, template, dan izin agen diubah di "⚙ Pengaturan program"</span>':''))
+    +'<button class="btn btn-sec" id="bau-ambil"'+kunci+'>↻ Muat ulang</button></div>'
     +(gab&&_bau.hariIni&&!sup&&periode.length&&BLAST_PROGRAM_ATUR_.some(function(o){return periode.indexOf(o)<0;})?'<div style="font-size:13px;color:var(--tx2);margin-bottom:6px">Belum dibuka leader, tidak ikut: '+BLAST_PROGRAM_ATUR_.filter(function(o){return periode.indexOf(o)<0;}).map(bauLabel_).join(', ')+'.</div>':'')
     +(tunggu?'<div style="font-size:13px;color:var(--tx2)">Memuat pengaturan leader…</div>':'')
     +(_bau.muat?'<div style="font-size:13px;color:var(--tx2)">'+(_bau.muat==='wo'?'Memuat dari sheet… (bisa sampai 1 menit)':bauHtml_(_bau.muat))+'</div>':'')
     +(_bau.galat?'<div class="card" style="padding:12px;color:var(--red,#dc2626)">Gagal: '+bauHtml_(_bau.galat)+'</div>':'')
     +bauIsiHtml_();
+  if(kursor!==null){var kc=document.getElementById('bau-cari');if(kc){kc.focus();kc.setSelectionRange(kursor,kursor);}}
+  var ulang=document.getElementById('bau-atur-ulang2');if(ulang)ulang.onclick=function(){_bau.aturGalat=false;bauBuangDaftar_();blastAntre=currentTab==='blast';bauAturMuat_();renderBau();};
   Array.prototype.forEach.call(document.querySelectorAll('.bau-periode'),function(x){x.onclick=function(){
     var o=+this.getAttribute('data-off');_bau.hariIni=false;
-    if(!_bau.gabung){bauPilihPeriode_(o);renderBau();return;}
+    if(!_bau.gabung){bauPilihPeriode_(o);renderBau();blastProgramAmbil_();return;}
     var i=_bau.pilih.indexOf(o);
     if(i>=0)_bau.pilih.splice(i,1);else if(_bau.pilih.length>=BAU_GABUNG_MAKS_){toast('Paling banyak '+BAU_GABUNG_MAKS_+' H sekali gabung.',4000);return;}else _bau.pilih.push(o);
-    bauGabungUbah_();renderBau();
+    bauGabungUbah_();renderBau();blastProgramAmbil_();
   };});
-  document.getElementById('bau-gabung').onchange=function(){
-    _bau.gabung=this.checked;_bau.hariIni=false;
-    if(_bau.gabung){_bau.pilih=(periode.indexOf(_bau.off)>=0||sup?[_bau.off]:[]).filter(function(o){return!programTerhapus_(_bau.atur,o);});bauGabungUbah_();}else bauPilihPeriode_(_bau.off);
-    renderBau();
-  };
   var rg=document.getElementById('bau-rentang');if(rg)rg.onclick=function(){
     var h=bauOffsetRentang_(document.getElementById('bau-dari').value,document.getElementById('bau-sampai').value,bauExpired_(0));
     if(h.galat){toast(h.galat,5000);return;}
-    _bau.pilih=h.offs;_bau.hariIni=false;bauGabungUbah_();renderBau();
+    _bau.pilih=h.offs;_bau.hariIni=false;bauGabungUbah_();renderBau();blastProgramAmbil_();
   };
-  if(sup&&!gab)document.getElementById('bau-agen').onchange=function(){_bau.agen=this.checked;bauTandaAtur_();};
   if(sup)document.getElementById('bau-pakai').onclick=function(){
     var n=String(document.getElementById('bau-angka').value).trim();
     if(!/^\d{1,2}$/.test(n)||+n>60){toast('Isi angka 0 sampai 60.',4000);return;}
-    bauPilihPeriode_(+n===0?0:+n*(+document.getElementById('bau-arah').value));renderBau();
+    bauPilihPeriode_(+n===0?0:+n*(+document.getElementById('bau-arah').value));renderBau();blastProgramAmbil_();
   };
-  if(sup&&!gab)document.getElementById('bau-termin').onchange=function(){_bau.termin=this.value;bauBuangDaftar_();renderBau();};
-  if(sup&&!gab)document.getElementById('bau-crm').onchange=function(){_bau.crm=this.checked;bauBuangDaftar_();renderBau();};
   document.getElementById('bau-ambil').onclick=function(){if(_bau.gabung)bauMuatGabung_();else bauMuat_('wo');};
-  if(sup&&!gab)document.getElementById('bau-simpan-atur').onclick=bauAturSimpan_;
   var btn=document.getElementById('bau-csv');if(btn)btn.onclick=bauUnduh_;
   var rk=document.getElementById('bau-rekap');if(rk)rk.onclick=bauRekap_;
   var pasang=function(id,ev,f){var e=document.getElementById(id);if(e)e[ev]=f;};
   pasang('bau-cadangan','onchange',function(){_bau.cadangan=this.value;renderBau();});
   // Gambar ulang tanpa menggeser posisi gulir daftar.
   var gambar=function(){var w=document.querySelector('#bau-tbody'),g=w?w.closest('.tbl-wrap').scrollTop:0;renderBau();w=document.querySelector('#bau-tbody');if(w)w.closest('.tbl-wrap').scrollTop=g;};
-  pasang('bau-semua','onchange',function(){var on=this.checked;_bau.tampil.forEach(function(r){if(on)delete _bau.lepas[r.kunci];else _bau.lepas[r.kunci]=1;});gambar();});
   pasang('bau-hide-lunas','onchange',function(){_bau.sembunyiLunas=this.checked;gambar();});
   pasang('bau-hide-neg','onchange',function(){_bau.sembunyiNeg=this.checked;gambar();});
   pasang('cek-nomor-ulang','onclick',function(e){e.stopPropagation();_cekNomor.waktu=0;cekNomorMuat_();renderBau();});
   if(_bau.membuat)Array.prototype.forEach.call(document.querySelectorAll('#bau-saring input,#bau-saring button'),function(e){e.disabled=true;});
-  pasang('bau-tbody','onchange',function(e){var t=e.target;if(!t||!t.classList||!t.classList.contains('bau-chk'))return;var r=_bau.tampil[+t.getAttribute('data-i')];if(!r)return;if(t.checked)delete _bau.lepas[r.kunci];else _bau.lepas[r.kunci]=1;gambar();});
+  var pasangDaftar=function(){
+    pasang('bau-semua','onchange',function(){var on=this.checked;_bau.lihat.forEach(function(r){if(on)_bau.centang[r.kunci]=1;else delete _bau.centang[r.kunci];});gambar();});
+    pasang('bau-tbody','onchange',function(e){var t=e.target;if(!t||!t.classList||!t.classList.contains('bau-chk'))return;var r=_bau.lihat[+t.getAttribute('data-i')];if(!r)return;if(t.checked)_bau.centang[r.kunci]=1;else delete _bau.centang[r.kunci];gambar();});
+  };
+  pasangDaftar();
+  pasang('bau-pilih-semua','onclick',function(){if(_bau.membuat)return;_bau.lihat.forEach(function(r){_bau.centang[r.kunci]=1;});gambar();});
+  pasang('bau-batal','onclick',function(){if(_bau.membuat)return;_bau.centang={};gambar();});
+  // Mengetik tidak menggambar ulang seluruh halaman: hanya tabel dan keterangannya, supaya kursor tetap di kotak cari.
+  pasang('bau-cari','oninput',function(){
+    _bau.cari=this.value;_bau.lihat=bauCari_(_bau.tampil);
+    var w=document.getElementById('bau-daftar');if(w)w.innerHTML=bauDaftarHtml_(_bau.lihat,bauTpl_());
+    var i=document.getElementById('bau-cari-info');if(i)i.textContent=bauCariInfo_(_bau.tampil,_bau.lihat);
+    pasangDaftar();
+  });
   pasang('bau-tpl','onchange',function(){_bau.tplId=this.value;renderBau();});
   pasang('bau-fmt','onchange',function(){_bau.fmt=this.value;try{localStorage.setItem('klopos_csv_format_v1',this.value);}catch(e){}});
   pasang('bau-perfile','oninput',function(){_bau.perFile=this.value;});
@@ -3651,7 +3648,7 @@ function bauRekapBerkas_(rows,off,hariIni){
 function bauRekap_(){
   var d=_bau.data,btn=document.getElementById('bau-rekap');if(!d||!btn||!_bau.hasil||_bau.membuat||!Auth.isSuperior())return;
   var kini=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
-  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "Ambil daftar" lagi.',6000);return;}
+  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "↻ Muat ulang" dulu.',6000);return;}
   var yakin=document.getElementById('bau-yakin');
   if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
   if(!cekNomorBolehCsv_())return;
@@ -3659,7 +3656,7 @@ function bauRekap_(){
   if(!pilih.length){toast('Tidak ada baris untuk direkap.');return;}
   if(_bau.hasil.rows.some(function(r){return!r.f;})){toast('Server belum diperbarui. Rekap tidak dibuat.',6000);return;}
   var seq=_bau.seq;btn.disabled=true;
-  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
+  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-pilih-semua,#bau-batal,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
   kunci(true);
   bauSaringStop_(pilih).then(function(h){
     kunci(false);btn.disabled=false;
@@ -3695,7 +3692,7 @@ function bauCatatBatch_(tpl,fmt,scope,jumlah,berkas,nomor){
 function bauUnduh_(){
   var d=_bau.data,btn=document.getElementById('bau-csv');if(!d||!btn||!_bau.hasil||_bau.membuat)return;
   var kini=new Date(Date.now()+7*3600000).toISOString().slice(0,10); // WIB
-  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "Ambil daftar" lagi.',6000);return;}
+  if(d.hariIni!==kini){toast('Daftar diambil tanggal '+d.hariIni+'. Tekan "↻ Muat ulang" dulu.',6000);return;}
   var yakin=document.getElementById('bau-yakin');
   if(yakin&&!yakin.checked){toast('Centang dulu pernyataan tanggal tab.',4000);return;}
   if(!Auth.isSuperior()&&(d.gabung?d.gabung.map(function(p){return p.off;}):[_bau.off]).some(function(o){return bauCpTutup_(o)||!bauIsiAtur_(o).agen;})){toast('Periode ini ditutup leader. CSV tidak dibuat.',6000);return;}
@@ -3712,7 +3709,7 @@ function bauUnduh_(){
   var test=document.getElementById('bau-test').value.split(/[,;\s]+/).map(normPhone).filter(function(p){return isValidPhone(p);});
   var seq=_bau.seq;btn.disabled=true;btn.textContent='⏳ Mengecek preferensi…';
   // Selama daftar yang dipilih sedang diproses, centang tidak boleh berubah.
-  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
+  var kunci=function(on){_bau.membuat=on;Array.prototype.forEach.call(document.querySelectorAll('.bau-chk,#bau-semua,#bau-pilih-semua,#bau-batal,#bau-cadangan,#bau-saring input,#bau-saring button'),function(e){e.disabled=on;});};
   kunci(true);
   bauSaringStop_(pilih).then(function(h){
     kunci(false);btn.disabled=false;btn.textContent='⬇ Buat CSV';
@@ -4747,11 +4744,8 @@ var BlastCheckpointGate={
   KEY:'klopos_blast_checkpoint_gate_v1',
   DEFAULT_CLOSED:[], // semua checkpoint default TERBUKA -- leader nutup manual per-program kalau perlu (mis. H+8)
   getAll:function(){try{return JSON.parse(localStorage.getItem(this.KEY)||'null')||{};}catch(e){return{};}},
-  isReleased:function(cp){
-    var d=this.getAll();
-    if(Object.prototype.hasOwnProperty.call(d,cp))return!!d[cp];
-    return this.DEFAULT_CLOSED.indexOf(cp)<0;
-  },
+  // v27: centang Program di saklar dihapus. Selalu terbuka, apa pun nilai tersimpan; kendali agen = "Agen bisa lihat" di Pengaturan program.
+  isReleased:function(){return true;},
   setReleased:function(cp,val){var d=this.getAll();d[cp]=!!val;localStorage.setItem(this.KEY,JSON.stringify(d));},
   push:function(){_gasPost({action:'setBlastCheckpointGate',gate:this.getAll()}).catch(function(){});},
   syncFromServer:function(){
@@ -4815,8 +4809,9 @@ function applyBlastFullGate(recs,isSup){
       // 19 Nov (operator, urgent): Bulanan KELIHATAN agen mulai hari H+2 (tanggal H+2 <= hari ini) dan seterusnya;
       // sebelum H+2 tetap hidden. Tidak otomatis masuk program: filter 'Jadwal Blast' H+2 tetap cuma yg jatuh HARI INI
       // (checkpointsDueOn tidak diubah), sisanya agen cari sendiri lewat filter. Tetap kena gate bulan + HWCZ di atas;
-      // leader menutup program H+2 (BlastCheckpointGate) -> Bulanan hidden lagi.
-      if(BlastCheckpointGate.isReleased('H+2')){
+       // v27: mengikuti "Agen bisa lihat" H+2 (gagal-tertutup: belum/gagal termuat = disembunyikan, muncul lagi begitu termuat lewat saringGambar_).
+      var _atur=_aturBlast.atur,_h2a=_atur&&_atur['h+2'];
+      if(_h2a&&_h2a.agen===true){
         var _h2=checkpointDateStr(r.expiryDate,2);
         if(_h2&&_h2<=_gateToday)return true;
       }
@@ -10737,7 +10732,7 @@ function aturMuat_(){
   var beres=function(atur,galat){
     if(seq!==_aturBlast.seq)return;
     if(atur)_aturBlast.atur=atur; // gagal memuat ulang: pengaturan terakhir yang pernah termuat tetap dipakai, sebelum itu bawaan
-    _aturBlast.galat=galat;_aturBlast.muat=false;_aturBlast.hari=hari;_aturBlast.waktu=Date.now();saringGambar_();
+    _aturBlast.galat=galat;_aturBlast.muat=false;_aturBlast.hari=hari;_aturBlast.waktu=Date.now();saringGambar_();tagihanMuatBilaPerlu_();
   };
   bauPanggil_({action:'bauAtur'}).then(function(j){
     if(!j.atur||typeof j.atur!=='object')throw new Error('balasan tanpa pengaturan');
@@ -10753,6 +10748,8 @@ function aturInfo_(){
     +(Auth.isSuperior()?' (ubah lewat tombol "⚙ Pengaturan program").':' (diatur leader).');
   teks+=' '+(_aturLuar.baris?'<strong>'+_aturLuar.baris+' baris</strong> ('+_aturLuar.outlet+' outlet) di luar aturan disembunyikan'+(_aturLuar.kosong?', '+_aturLuar.kosong+' di antaranya tanpa data potensi/termin':'')+'.':'Tidak ada baris di luar aturan.');
   if(_bauHariIni.baris)teks+='<br>📣 <strong>'+_bauHariIni.outlet+' outlet</strong> ('+_bauHariIni.baris+' baris) masuk program BAU hari ini ('+_bauHariIni.h.map(bauLabel_).join(', ')+') disembunyikan dari "Semua tanggal" supaya tidak diblast dua kali. Ada di pilihan "H-… jatuh hari ini" atau Daftar program'+(Auth.isSuperior()?'':' (bila dibuka leader)')+'.';
+  if(_bauHariIni.tutup)teks+='<br>'+_bauHariIni.tutup+' outlet di antaranya masuk program '+_bauHariIni.hTutup.map(bauLabel_).join(', ')+' yang tidak dibuka untuk agen: tetap disembunyikan menurut syarat, daftarnya dipegang leader.';
+  if(!tarikCp||tarikCp==='all')teks+=tagihanStatusHtml_();
   if(_aturBlast.muat)return'⏳ Memuat aturan program… tunggu sebelum membuat CSV.<br>'+teks;
   if(_aturBlast.galat)return'<strong style="color:var(--rd,#dc2626)">⚠ Pengaturan program GAGAL dimuat ('+bauHtml_(_aturBlast.galat.slice(0,100))+'). Memakai '+(_aturBlast.atur?'pengaturan yang terakhir termuat':'aturan bawaan')+'.</strong><br>'+teks;
   return teks;
@@ -10775,10 +10772,72 @@ function programHariIni_(){
 function programKena_(rec,hari,daftar){
   var kecil=function(x){return String(x||'').trim().toLowerCase();};
   return daftar.filter(function(p){
+    var potensi=function(h){return!p.hwcz.length||p.hwcz.map(kecil).indexOf(kecil(h)||'__none__')>=0;};
+    // p.ada = isi daftar tagihan H itu hari ini (ID Outlet -> potensi di [Raw]). Bila sudah dimuat, itu ukurannya, bukan syarat.
+    if(p.ada){
+      var id=String(rec&&rec.outletId||'').replace(/\D/g,'');
+      if(!Object.prototype.hasOwnProperty.call(p.ada,id))return false;
+      var h=p.ada[id]||(rec&&rec.hwcz);return(p.kosongIkut&&!h)||potensi(h);
+    }
     return checkpointDateStr(rec&&rec.expiryDate,p.off)===hari
       &&(p.termin==='Semua'||kecil(rec.termin)===kecil(p.termin))
-      &&(!p.hwcz.length||p.hwcz.map(kecil).indexOf(kecil(rec.hwcz)||'__none__')>=0);
+      &&potensi(rec.hwcz);
   })[0]||null;
+}
+// ── Isi daftar tagihan hari ini untuk H-3/H+2/H+8 saja, dimuat di belakang layar satu per satu, disimpan di memori per hari.
+// Program lain tetap disembunyikan menurut syarat: untuk mereka tidak ada saringan "sudah bayar".
+// Belum dimuat atau gagal = tetap disembunyikan menurut syarat. Agen hanya bisa memuat H yang "Agen bisa lihat" (server menolak yang lain).
+var _tagihan={peta:{},galat:{},lama:{},jalan:false};
+function tagihanAtur_(o){var k=bauKunci_(o);return Object.assign({termin:'Semua',crm:false,hwcz:[]},BAU_ATUR_BAWAAN_[k]||{},programIsi_(_aturBlast.atur,k)||ATUR_BLAST_BAWAAN[k]||{});}
+function tagihanSidik_(o){var a=tagihanAtur_(o);return[Auth.getActive(),saringHariIni_(),a.termin,!!a.crm,(a.hwcz||[]).slice().sort().join('|')].join('~');}
+function tagihanBoleh_(o){if(Auth.isSuperior())return true;var a=(_aturBlast.atur||{})[bauKunci_(o)];return!!a&&a.agen===true&&!bauCpTutup_(o);}
+function tagihanDaftar_(){
+  var d=programHariIni_().map(function(p){return p.off;});
+  return BLAST_PROGRAM_ATUR_.filter(function(o){return d.indexOf(o)>=0;});
+}
+// Outlet yang muncul lagi mengandalkan saringan pengecualian (sudah bayar, dll.) untuk tertahan dari CSV. Saringan hari ini
+// belum ada atau gagal = isi daftar tidak dipakai.
+function saringAda_(){return _saring.waktu>0&&!_saring.galat&&_saring.hari===saringHariIni_();}
+function tagihanSudah_(o){var t=_tagihan.peta[o];return!!t&&t.sidik===tagihanSidik_(o);}
+function tagihanTempel_(daftar){
+  var sup=Auth.isSuperior();
+  return daftar.map(function(p){
+    var boleh=tagihanBoleh_(p.off);
+    return{off:p.off,termin:p.termin,hwcz:p.hwcz,ada:BLAST_PROGRAM_ATUR_.indexOf(p.off)>=0&&saringAda_()&&boleh&&tagihanSudah_(p.off)?_tagihan.peta[p.off].ids:null,kosongIkut:!sup,tutup:!!_aturBlast.atur&&!boleh};
+  });
+}
+function tagihanBelum_(){
+  if(!_aturBlast.atur)return[];
+  return tagihanDaftar_().filter(function(o){return tagihanBoleh_(o)&&!tagihanSudah_(o)&&_tagihan.galat[o]!==tagihanSidik_(o);});
+}
+function tagihanMuatBilaPerlu_(){
+  if(_tagihan.jalan||currentTab!=='blast'||blastBau||!tagihanBelum_().length)return;
+  _tagihan.jalan=true;setTimeout(tagihanMuat_,0);
+}
+function tagihanMuat_(){
+  var o=currentTab==='blast'&&!blastBau?tagihanBelum_()[0]:undefined;
+  if(o===undefined){_tagihan.jalan=false;return;}
+  var sidik=tagihanSidik_(o),a=tagihanAtur_(o),mulai=Date.now();
+  bauPanggil_({action:'bauRaw',offset:o,termin:a.termin,crm:!!a.crm}).then(function(j){
+    if(!j.bagian||!j.bagian.length||j.hariIni!==saringHariIni_()||j.bagian.some(function(b){return b.segar===false;}))throw new Error('daftar bukan tanggal hari ini');
+    var ids={};j.bagian.forEach(function(b){b.baris.forEach(function(x){ids[String(x.outlet).replace(/\D/g,'')]=x.hwcz||'';});});
+    _tagihan.peta[o]={sidik:sidik,ids:ids};delete _tagihan.galat[o];
+  }).catch(function(){_tagihan.galat[o]=sidik;}).then(function(){_tagihan.lama[o]=Date.now()-mulai;saringGambar_();tagihanMuat_();});
+}
+function tagihanStatusHtml_(){
+  if(!_aturBlast.atur)return'';
+  var boleh=tagihanDaftar_().filter(tagihanBoleh_),sudah=boleh.filter(tagihanSudah_);
+  if(!boleh.length)return'';
+  var nama=boleh.map(bauLabel_).join(', ');
+  if(!saringAda_())return _saring.galat
+    ?'<br><strong style="color:var(--rd,#dc2626)">⚠ Daftar pengecualian (sudah bayar, dll.) gagal dimuat: '+nama+' tetap disembunyikan menurut syarat.</strong>'
+    :'<br>⏳ Menunggu daftar pengecualian sebelum mencocokkan '+nama+'; sementara disembunyikan menurut syarat.';
+  var gagal=boleh.filter(function(o){return!tagihanSudah_(o)&&_tagihan.galat[o]===tagihanSidik_(o);});
+  var h='';
+  if(sudah.length+gagal.length<boleh.length)h+='<br>⏳ Mencocokkan '+nama+' dengan daftar tagihan hari ini: '+sudah.length+' dari '+boleh.length+' selesai. Yang belum dicocokkan disembunyikan menurut syarat (termin, potensi).';
+  if(gagal.length)h+='<br><strong style="color:var(--rd,#dc2626)">⚠ Daftar tagihan '+gagal.map(bauLabel_).join(', ')+' GAGAL dimuat: outletnya tetap disembunyikan menurut syarat.</strong> <button class="btn btn-sec" id="tagihan-ulang" style="font-size:11px;padding:3px 9px">Muat ulang</button>';
+  if(!h)h='<br>✓ '+nama+' sudah dicocokkan dengan daftar tagihan hari ini: yang disembunyikan hanya yang ada di daftar. Program lain disembunyikan menurut syarat.';
+  return h;
 }
 // Centang Blast dikosongkan bila Jadwal Blast atau filter berubah (kotak cari dan halaman tidak termasuk),
 // supaya pilihan dari tampilan lama tidak ikut ke CSV.
@@ -10897,13 +10956,14 @@ function blastFilteredRows(){
   _aturLuar={baris:_nLuar,outlet:Object.keys(_luar).length,kosong:_nKosong};
   _bauHariIni={baris:0,outlet:0,h:[]};
   if(!tarikCp||tarikCp==='all'){
-    var _prog=programHariIni_(),_kena={},_hKena={};
+    var _prog=tagihanTempel_(programHariIni_()),_kena={},_hKena={},_tutup={},_hTutup={};
     allRows=allRows.filter(function(row){
       var p=programKena_(row.record,_hariAtur,_prog);if(!p)return true;
-      _bauHariIni.baris++;_kena[row.record.outletId]=1;_hKena[p.off]=1;return false;
+      _bauHariIni.baris++;_kena[row.record.outletId]=1;_hKena[p.off]=1;if(p.tutup){_tutup[row.record.outletId]=1;_hTutup[p.off]=1;}return false;
     });
     _bauHariIni.outlet=Object.keys(_kena).length;
     _bauHariIni.h=Object.keys(_hKena).map(Number).sort(function(a,b){return a-b;});
+    if(Object.keys(_tutup).length){_bauHariIni.tutup=Object.keys(_tutup).length;_bauHariIni.hTutup=Object.keys(_hTutup).map(Number).sort(function(a,b){return a-b;});}
   }
   if(blastSearch){
     var bs=blastSearch.toLowerCase();
@@ -11017,12 +11077,12 @@ function blastProgramOpsi_(){
   if(!_bau.atur)return[];
   var boleh=bauPeriodeAgen_();return programSemua_().filter(function(o){return boleh.indexOf(o)>=0;});
 }
-// v24: "jatuh hari ini" = daftar tagihan (jalur program), satu entri per H. Daftar lama (data dashboard) tetap ada di bawah sebagai cadangan.
+// v24: "jatuh hari ini" = daftar tagihan (jalur program), satu entri per H.
 function blastJadwalOpsi_(){
   var isSup=Auth.isSuperior(),o=function(v,t,on){return'<option value="'+v+'"'+(on?' selected':'')+'>'+t+'</option>';};
   var harian=BLAST_PROGRAM_ATUR_.filter(function(n){return isSup||!bauCpTutup_(n);});
   var opsi=blastProgramOpsi_().filter(function(n){return BLAST_PROGRAM_ATUR_.indexOf(n)<0;});
-  var satu=blastBau&&!blastAtur&&!_bau.gabung,semua=blastBau&&!blastAtur&&_bau.gabung&&_bau.hariIni;
+  var satu=blastBau&&!_bau.gabung,semua=blastBau&&_bau.gabung&&_bau.hariIni;
   var terpilih=semua||satu&&(harian.indexOf(_bau.off)>=0||opsi.indexOf(_bau.off)>=0);
   var grup=function(l,isi){return isi?'<optgroup label="'+l+'">'+isi+'</optgroup>':'';};
   return o('all','🗓️ Semua tanggal',!blastBau&&tarikCp==='all')
@@ -11030,9 +11090,7 @@ function blastJadwalOpsi_(){
       +harian.map(function(n){return o('bau:'+n,bauLabel_(n)+' jatuh hari ini',satu&&_bau.off===n);}).join(''))
     +grup('Daftar program',opsi.map(function(n){return o('bau:'+n,'📣 Program '+bauLabel_(n),satu&&_bau.off===n);}).join(''))
     // Tampilan program yang bukan salah satu pilihan di atas tetap punya opsi terpilih, supaya memilih "Semua tanggal" tetap terbaca sebagai pindah.
-    +(blastBau&&!terpilih?o('',blastAtur?'⚙ Pengaturan program':_bau.gabung?'📣 Gabungan beberapa H':'📣 Program '+bauLabel_(_bau.off),true):'')
-    +grup('Daftar lama (cadangan)',o('today','Jatuh hari ini (semua) · lama',!blastBau&&tarikCp==='today')
-      +BLAST_CHECKPOINTS.filter(function(cp){return isSup||BlastCheckpointGate.isReleased(cp.key);}).map(function(cp){return o(cp.key,cp.label+' jatuh hari ini · lama',!blastBau&&tarikCp===cp.key);}).join(''))
+    +(blastBau&&!terpilih?o('',_bau.gabung?'📣 Gabungan beberapa H':'📣 Program '+bauLabel_(_bau.off),true):'')
     +(!isSup&&!_bau.atur&&_bau.aturGalat?'<option disabled>Pengaturan program gagal dimuat</option>':'');
 }
 // "Jatuh hari ini (semua)": gabungan H-3, H+2, H+8. Agen hanya H yang dibuka leader.
@@ -11042,7 +11100,7 @@ function blastHariIniOffs_(){
 }
 function blastHariIniPilih_(){
   if(_bau.membuat)return;
-  programIngatkan_();csvSelectedIds.clear();blastBau=true;blastAtur=false;_bau.aturGalat=false;
+  csvSelectedIds.clear();blastBau=true;_bau.aturGalat=false;
   _bau.gabung=true;_bau.hariIni=true;_bau.pilih=BLAST_PROGRAM_ATUR_.slice();bauGabungUbah_();
   _bau.tplId=''; // template program yang terakhir dilihat tidak boleh terbawa ke gabungan: pilih sendiri
   renderBlast();blastProgramAmbil_();
@@ -11051,10 +11109,30 @@ function blastHariIniPilih_(){
 function blastBelumDibuka_(periode){
   var minta=_bau.hariIni?BLAST_PROGRAM_ATUR_:!_bau.gabung&&BLAST_PROGRAM_ATUR_.indexOf(_bau.off)>=0?[_bau.off]:[];
   if(!minta.length||minta.some(function(o){return periode.indexOf(o)>=0;}))return'';
-  return'Daftar '+minta.map(bauLabel_).join(', ')+' jatuh hari ini belum dibuka leader untuk agen ("Agen bisa lihat" belum dicentang atau saklarnya tutup). Sementara pakai kelompok "Daftar lama (cadangan)" di Jadwal Blast.';
+  return'Daftar '+minta.map(bauLabel_).join(', ')+' jatuh hari ini belum dibuka leader untuk agen ("Agen bisa lihat" belum dicentang). Minta leader membukanya di Pengaturan program.';
 }
 function blastProgramIsi_(){
-  return'<span style="font-size:12px;color:var(--tx2)">Jadwal Blast:</span><select id="tarik-cp-sel"'+(_bau.membuat?' disabled':'')+' style="padding:7px 8px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur2);color:var(--tx);font-size:12px">'+blastJadwalOpsi_()+'</select>';
+  return'<span style="font-size:12px;color:var(--tx2)">Jadwal Blast:</span><select id="tarik-cp-sel"'+(_bau.membuat?' disabled':'')+' style="padding:7px 8px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur2);color:var(--tx);font-size:12px">'+blastJadwalOpsi_()+'</select>'
+    +'<label style="font-size:12px;color:var(--tx2);display:flex;align-items:center;gap:4px"><input type="checkbox" id="blast-gabung"'+(blastBau&&_bau.gabung?' checked':'')+(_bau.membuat?' disabled':'')+'> Gabung beberapa H</label>';
+}
+function blastAturPanel_(){
+  if(!Auth.isSuperior())return'';
+  var n=programBerubah_().length;
+  return'<div class="card" style="padding:10px 12px;margin-bottom:10px"><button type="button" class="btn btn-sec" id="blast-atur-btn" aria-expanded="'+(blastAtur?'true':'false')+'" style="width:100%;text-align:left">⚙ Pengaturan program '+(blastAtur?'(klik untuk tutup)':'(klik untuk buka)')+'<span id="blast-atur-belum" style="color:var(--red,#dc2626)">'+(n?' ● '+n+' belum disimpan':'')+'</span></button>'
+    +(blastAtur?'<div id="blast-atur-isi" style="margin-top:8px"></div>':'')+'</div>';
+}
+// Hanya panel pengaturan yang digambar ulang (daftar di bawahnya tidak tersentuh).
+function programGambar_(){
+  var b=document.getElementById('blast-atur-belum');if(b){var n=programBerubah_().length;b.textContent=n?' ● '+n+' belum disimpan':'';}
+  if(blastAtur&&document.getElementById('blast-atur-isi'))renderProgramTabel_();
+}
+function blastGabung_(on){
+  if(_bau.membuat){blastProgramGambar_();return;}
+  var boleh=Auth.isSuperior()?null:bauPeriodeAgen_(),off=!boleh?programPilihan_():boleh.indexOf(_bau.off)>=0?_bau.off:boleh[0];
+  csvSelectedIds.clear();_bau.centang={};_bau.cari='';blastBau=true;_bau.hariIni=false;_bau.aturGalat=false;
+  if(on){_bau.gabung=true;_bau.pilih=off===undefined?[]:[off];bauGabungUbah_();}
+  else{_bau.gabung=false;bauPilihPeriode_(off===undefined?_bau.off:off);}
+  renderBlast();blastProgramAmbil_();
 }
 function blastProgramBar_(){return'<div id="blast-program" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+blastProgramIsi_()+'</div>';}
 function blastProgramPasang_(){var b=document.getElementById('blast-atur-btn');if(b)b.onclick=blastAturBuka_;}
@@ -11069,20 +11147,23 @@ function blastJadwalPilih_(v){
   if(!v)return;
   tarikCp=v;blastPage=0;
   if(!blastBau){refreshBlastBody();return;}
-  programIngatkan_();blastBau=false;blastAtur=false;blastAntre=false;csvSelectedIds.clear();renderBlast();
+  blastBau=false;blastAntre=false;csvSelectedIds.clear();renderBlast();
 }
 function blastProgramPilih_(v){
   if(_bau.membuat)return;
   var o=Number(v);
   // Centang Blast tidak boleh terbawa sesudah pindah program.
-  programIngatkan_();csvSelectedIds.clear();blastBau=true;blastAtur=false;_bau.aturGalat=false;_bau.hariIni=false;
+  csvSelectedIds.clear();_bau.centang={};_bau.cari='';blastBau=true;_bau.aturGalat=false;_bau.hariIni=false;
   if(_bau.off!==o||_bau.gabung){_bau.gabung=false;bauPilihPeriode_(o);}
   renderBlast();blastProgramAmbil_();
 }
+// Buka-tutup di halaman yang sama. Ubahan yang belum disimpan tetap ada selama halaman tidak dimuat ulang.
 function blastAturBuka_(){
-  if(_bau.membuat||!Auth.isSuperior())return;
-  if(_bau.hariIni){_bau.hariIni=false;_bau.gabung=false;bauPilihPeriode_(_bau.off);}
-  csvSelectedIds.clear();blastBau=true;blastAtur=true;blastAntre=false;programMuat_();
+  if(!Auth.isSuperior())return;
+  if(blastAtur){blastAtur=false;programIngatkan_();renderBlast();return;}
+  blastAtur=true;
+  if(_bau.atur&&(programBerubah_().length||_tbl.simpan)){renderBlast();return;}
+  programMuat_();
 }
 // ── Tabel Pengaturan program (leader). Server mengganti SELURUH pengaturan saat disimpan, jadi: baca ulang dulu, dan hanya
 // baris yang diubah/ditambah yang ditulis. Baris yang belum pernah disimpan menampilkan nilai yang sedang berlaku.
@@ -11105,7 +11186,8 @@ function programBerubah_(){
   _tbl.tambah.forEach(function(o){var x=bauKunci_(o);if(!programIsi_(_bau.atur,x)&&k.indexOf(x)<0)k.push(x);});
   return k;
 }
-function programIngatkan_(){if(blastAtur&&programBerubah_().length)toast('Perubahan di tabel Pengaturan program belum disimpan.',5000);}
+function programIngatkan_(){if(programBerubah_().length)toast('Perubahan di Pengaturan program belum disimpan. Masih ada saat panel dibuka lagi.',5000);}
+if(typeof window!=='undefined'&&window.addEventListener)window.addEventListener('beforeunload',function(e){if(programBerubah_().length){e.preventDefault();e.returnValue='';}});
 function programTambah_(arah,angka){
   var n=String(angka).trim();
   if(!/^\d{1,2}$/.test(n)||+n>60){toast('Isi angka 0 sampai 60.',4000);return false;}
@@ -11120,18 +11202,19 @@ function programMuat_(){
     if(seq!==_tbl.seq)return;_bau.atur=j.atur||{};_aturBlast.atur=_bau.atur;_tbl.muat=false;
     if(programTerhapus_(_bau.atur,_bau.off))bauPilihPeriode_(programPilihan_());
   }).catch(function(e){if(seq!==_tbl.seq)return;_tbl.muat=false;_tbl.galat=String(e&&e.message||e);})
-  .then(function(){if(seq===_tbl.seq&&blastBau&&blastAtur&&currentTab==='blast')renderBau();});
+  .then(function(){if(seq===_tbl.seq&&currentTab==='blast')renderBlast();});
 }
 function programSimpan_(){
   if(_tbl.simpan||_tbl.muat||!_bau.atur)return;
+  if(_bau.membuat){toast('CSV sedang dibuat. Tunggu sebentar.',4000);return;}
   var kunci=programBerubah_(),ubah=JSON.parse(JSON.stringify(_tbl.ubah));
   if(!kunci.length){toast('Tidak ada perubahan. Tidak ada yang disimpan.',4000);return;}
-  _tbl.simpan=true;renderBau();
+  _tbl.simpan=true;programGambar_();
   bauPanggil_({action:'bauAtur'}).then(function(f){
     var semua=bauAturSegar_(f);
     kunci.forEach(function(k){
       var d=programBerlaku_(k,semua),u=ubah[k]||{};
-      semua[k]={termin:u.termin!==undefined?u.termin:d.termin,crm:d.crm,agen:u.agen!==undefined?u.agen:d.agen,hwcz:u.hwcz||d.hwcz,tpl:d.tpl};
+      semua[k]={termin:u.termin!==undefined?u.termin:d.termin,crm:u.crm!==undefined?u.crm:d.crm,agen:u.agen!==undefined?u.agen:d.agen,hwcz:u.hwcz||d.hwcz,tpl:u.tpl!==undefined?u.tpl:d.tpl};
     });
     if(Object.keys(semua).length>30)throw new Error('paling banyak 30 program tersimpan');
     return bauPanggil_({action:'bauAtur',atur:semua}).then(function(j){
@@ -11140,12 +11223,12 @@ function programSimpan_(){
       toast(kunci.length+' program disimpan.',4000);
     });
   }).catch(function(e){toast('⚠ Pengaturan TIDAK tersimpan: '+String(e&&e.message||e),6000);})
-  .then(function(){_tbl.simpan=false;if(blastBau&&blastAtur&&currentTab==='blast')renderBau();});
+  .then(function(){_tbl.simpan=false;if(currentTab==='blast')renderBlast();});
 }
 // v23: saklar Termin & Potensi untuk agen (dulu panel di halaman Blast). Kelas kotak centang sama, jadi penangan dan perilaku gerbangnya tidak berubah.
 function saklarAgenKartu_(){
   return'<div class="cfg-panel" id="saklar-agen" style="margin-top:14px">'
-      +'<div class="cfg-title">🔓 Semua tanggal (agen): Buka Termin &amp; Potensi (HWCZ)</div>'
+      +'<div class="cfg-title">🔓 Untuk agen: Semua tanggal</div>'
       +'<div class="pay-info" style="margin-bottom:8px"><strong>Centang di bagian ini langsung tersimpan</strong> dan berlaku ke semua agen, tanpa tombol Simpan. Berlaku juga untuk daftar H-3/H+2/H+8 jatuh hari ini.</div>'
       +'<div class="pay-info" style="margin-bottom:8px">Default: cuma Tahunan + Hot yang kebuka ke agen buat Blast WABA. Sisanya tetap kelihatan penuh di My Worksheet, cuma nggak muncul di daftar Blast ini (follow-up manual). Nggak ngaruh ke Responses Update/My Worksheet.</div>'
       +'<div style="font-size:11px;font-weight:600;color:var(--tx3);margin-bottom:4px">Termin</div>'
@@ -11162,15 +11245,6 @@ function saklarAgenKartu_(){
           var on=BlastHwczGate.isReleased(o.value);
           return'<label style="font-size:11px;display:flex;align-items:center;gap:4px;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:4px 8px">'
             +'<input type="checkbox" class="hwcz-gate-chk" data-hwcz="'+o.value+'"'+(on?' checked':'')+'>'+o.label+'</label>';
-        }).join('')
-      +'</div>'
-      +'<div style="font-size:11px;font-weight:600;color:var(--tx3);margin-bottom:4px">Program (Cadence Blast)</div>'
-      +'<div class="pay-info" style="margin-bottom:8px">Sembunyiin program tertentu dari agen (mis. H+8) — leader tetap lihat & bisa CSV-in semua program kapan pun, ini cuma nyembunyiin dari sisi agen (nggak ngaruh ke Blast Coverage/BROADCASTLOG di Overview).</div>'
-      +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">'
-      +BLAST_CHECKPOINTS.map(function(cp){
-          var on=BlastCheckpointGate.isReleased(cp.key);
-          return'<label style="font-size:11px;display:flex;align-items:center;gap:4px;background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:4px 8px">'
-            +'<input type="checkbox" class="checkpoint-gate-chk" data-cp="'+cp.key+'"'+(on?' checked':'')+'>'+cp.label+'</label>';
         }).join('')
       +'</div>'
       +'<div style="font-size:11px;font-weight:600;color:var(--tx3);margin-bottom:4px">Pengecualian: Termin=Bulanan tetap boleh di bulan ini <span style="font-weight:400">(tetap wajib Hot)</span></div>'
@@ -11190,64 +11264,69 @@ function saklarAgenKartu_(){
 }
 function programKapan_(o){return o===0?'Hari expired':o<0?(-o)+' hari sebelum expired':o+' hari sesudah expired';}
 function renderProgramTabel_(){
-  var el=bauWadah_();if(!el||!Auth.isSuperior())return;
-  var judul='<strong style="font-size:16px">⚙ Pengaturan program</strong>';
+  var el=document.getElementById('blast-atur-isi');if(!el||!Auth.isSuperior())return;
+  var judul='';
   if(_tbl.muat){el.innerHTML=judul+'<div class="card" style="padding:14px;margin-top:8px">Memuat pengaturan dari server…</div>'+saklarAgenKartu_();return;}
   if(_tbl.galat||!_bau.atur){
     el.innerHTML=judul+'<div class="card" style="padding:14px;margin-top:8px">Pengaturan gagal dimuat'+(_tbl.galat?': '+bauHtml_(_tbl.galat.slice(0,100)):'')+'. <button class="btn btn-sec" id="prog-ulang">Coba lagi</button></div>'+saklarAgenKartu_();
     var u=document.getElementById('prog-ulang');if(u)u.onclick=programMuat_;return;
   }
-  var kunciSimpan=_tbl.simpan?' disabled':'',berubah=programBerubah_();
+  var kunciSimpan=_tbl.simpan?' disabled':'',berubah=programBerubah_(),daftarTpl=Templates.getAll();
   var semua=programSemua_().concat(_tbl.tambah.filter(function(o){return programSemua_().indexOf(o)<0;})).sort(function(a,b){return a-b;});
   var baris=semua.map(function(o){
     var k=bauKunci_(o),d=programBerlaku_(k,_bau.atur),u=_tbl.ubah[k]||{};
     var termin=u.termin!==undefined?u.termin:d.termin,hwcz=u.hwcz||d.hwcz,agen=u.agen!==undefined?u.agen:d.agen;
+    var crm=u.crm!==undefined?u.crm:d.crm,tpl=u.tpl!==undefined?u.tpl:d.tpl;
     var daftar=HWCZ_ORDER.concat(['__none__']);hwcz.forEach(function(x){if(daftar.indexOf(x)<0)daftar.push(x);});
-    return'<tr class="ctbl" data-k="'+k+'"><td style="min-width:170px"><strong>'+bauLabel_(o)+'</strong>'
-      +(BLAST_PROGRAM_ATUR_.indexOf(o)>=0?'<div style="font-size:11px;color:var(--tx3)">termin &amp; potensi dipakai "'+bauLabel_(o)+' jatuh hari ini" (juga daftar lama) · tidak bisa dihapus</div>':'')
-      +(programBisaHapus_(o)?'<div><button class="btn btn-sec prog-hapus" data-k="'+k+'" style="font-size:11px;padding:2px 8px;margin-top:4px"'+kunciSimpan+'>Hapus</button></div>':'')
+    return'<tr class="ctbl" data-k="'+k+'"><td style="min-width:130px"><strong>'+bauLabel_(o)+'</strong><div style="font-size:11px;color:var(--tx3)">'+programKapan_(o)+' · hari ini: expired '+bauHtml_(bauTanggal_(bauExpired_(o)))+'</div>'
       +(berubah.indexOf(k)>=0?'<div style="font-size:11px;color:var(--red,#dc2626)">● belum disimpan</div>':'')+'</td>'
-      +'<td style="min-width:150px">'+programKapan_(o)+'<div style="font-size:11px;color:var(--tx3)">hari ini: expired '+bauHtml_(bauTanggal_(bauExpired_(o)))+'</div></td>'
       +'<td><select class="prog-termin" data-k="'+k+'"'+kunciSimpan+'>'+['Semua','Tahunan','Bulanan'].map(function(t){return'<option value="'+t+'"'+(t===termin?' selected':'')+'>'+t+'</option>';}).join('')+'</select></td>'
-      +'<td style="min-width:190px">'+daftar.map(function(x){return'<label style="display:inline-block;white-space:nowrap;margin-right:8px"><input type="checkbox" class="prog-hwcz" data-k="'+k+'" value="'+bauHtml_(x)+'"'+(hwcz.indexOf(x)>=0?' checked':'')+kunciSimpan+'> '+(x==='__none__'?'(Kosong)':bauHtml_(x))+'</label>';}).join('')
+      +'<td><label><input type="checkbox" class="prog-crm" data-k="'+k+'"'+(crm?' checked':'')+kunciSimpan+'> Ya</label></td>'
+      +'<td style="min-width:150px">'+daftar.map(function(x){return'<label style="display:inline-block;white-space:nowrap;margin-right:8px"><input type="checkbox" class="prog-hwcz" data-k="'+k+'" value="'+bauHtml_(x)+'"'+(hwcz.indexOf(x)>=0?' checked':'')+kunciSimpan+'> '+(x==='__none__'?'(Kosong)':bauHtml_(x))+'</label>';}).join('')
       +(hwcz.length?'':'<span style="font-size:11px;color:var(--tx3)">tidak dicentang = semua</span>')+'</td>'
       +'<td><label><input type="checkbox" class="prog-agen" data-k="'+k+'"'+(agen?' checked':'')+kunciSimpan+'> Ya</label>'
-      +(agen&&bauCpTutup_(o)?'<div style="font-size:11px;color:var(--tx3)">saklar '+bauLabel_(o)+' di Blast sedang tutup</div>':'')+'</td></tr>';
+      +(agen&&bauCpTutup_(o)?'<div style="font-size:11px;color:var(--tx3)">saklar '+bauLabel_(o)+' di Blast sedang tutup</div>':'')+'</td>'
+      +'<td><select class="prog-tpl" data-k="'+k+'" style="max-width:160px"'+kunciSimpan+'><option value="">— belum dipilih —</option>'+daftarTpl.map(function(t){return'<option value="'+bauHtml_(t.id)+'"'+(t.id===tpl?' selected':'')+'>'+bauHtml_(t.name)+'</option>';}).join('')
+      +(tpl&&!daftarTpl.some(function(t){return t.id===tpl;})?'<option value="'+bauHtml_(tpl)+'" selected>(template tidak ditemukan)</option>':'')+'</select></td>'
+      +'<td>'+(programBisaHapus_(o)?'<button class="btn btn-sec prog-hapus" data-k="'+k+'" style="font-size:11px;padding:2px 8px"'+kunciSimpan+'>Hapus</button>':'<span style="font-size:11px;color:var(--tx3)" title="Dipakai Blast harian, tidak bisa dihapus">tetap</span>')+'</td></tr>';
   }).join('');
   el.innerHTML=judul
-    +'<div style="font-size:12px;color:var(--tx2);margin:6px 0">Yang tampil adalah nilai yang berlaku sekarang. Hanya baris yang kamu ubah yang disimpan. Syarat CRM Billing dan template tidak diubah di sini. H-3, H+2, dan H+8 tidak bisa dihapus (dipakai Blast harian). Program lain yang dihapus bisa ditambahkan lagi lewat Tambah program.</div>'
-    +'<div class="card" style="padding:0"><div class="tbl-wrap"><table><thead><tr><th>Program</th><th>Kapan</th><th>Termin</th><th>Potensi</th><th>Agen bisa lihat</th></tr></thead><tbody>'+baris+'</tbody></table></div></div>'
+    +'<div style="font-size:12px;color:var(--tx2);margin:6px 0">Yang tampil adalah nilai yang berlaku sekarang. Hanya baris yang kamu ubah yang disimpan. H-3, H+2, dan H+8 tidak bisa dihapus (dipakai Blast harian). Program lain yang dihapus bisa ditambahkan lagi lewat Tambah program.</div>'
+    +'<div class="card" style="padding:0"><div class="tbl-wrap"><table><thead><tr><th>Program</th><th>Termin</th><th style="white-space:normal">CRM Billing saja</th><th>Potensi</th><th style="white-space:normal">Agen bisa lihat</th><th>Template</th><th></th></tr></thead><tbody>'+baris+'</tbody></table></div></div>'
     +'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px">'
     +'<span>Program lain: <select id="prog-arah"'+kunciSimpan+'><option value="-1">H-</option><option value="1">H+</option></select> <input type="number" id="prog-angka" min="0" max="60" style="width:64px"'+kunciSimpan+'> <button class="btn btn-sec" id="prog-tambah"'+kunciSimpan+'>Tambah program</button></span>'
     +'<button class="btn btn-pri" id="prog-simpan" style="margin-left:auto"'+kunciSimpan+'>'+(_tbl.simpan?'Menyimpan…':'Simpan')+'</button>'
     +'<span style="color:var(--tx2)">'+(berubah.length?berubah.length+' program belum disimpan':'Belum ada perubahan')+'</span></div>'
     +saklarAgenKartu_();
   var tiap=function(sel,f){Array.prototype.forEach.call(el.querySelectorAll(sel),f);};
-  tiap('.prog-termin',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'termin',this.value);renderBau();};});
-  tiap('.prog-agen',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'agen',this.checked);renderBau();};});
+  tiap('.prog-termin',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'termin',this.value);programGambar_();};});
+  tiap('.prog-crm',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'crm',this.checked);programGambar_();};});
+  tiap('.prog-tpl',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'tpl',this.value);programGambar_();};});
+  tiap('.prog-agen',function(x){x.onchange=function(){programUbah_(this.getAttribute('data-k'),'agen',this.checked);programGambar_();};});
   tiap('.prog-hwcz',function(x){x.onchange=function(){
     var k=this.getAttribute('data-k'),pilih=[];tiap('.prog-hwcz[data-k="'+k+'"]',function(c){if(c.checked)pilih.push(c.value);});
-    programUbah_(k,'hwcz',pilih);renderBau();
+    programUbah_(k,'hwcz',pilih);programGambar_();
   };});
   tiap('.prog-hapus',function(x){x.onclick=function(){programHapus_(Number(this.getAttribute('data-k').slice(1)));};});
-  document.getElementById('prog-tambah').onclick=function(){if(programTambah_(+document.getElementById('prog-arah').value,document.getElementById('prog-angka').value))renderBau();};
+  document.getElementById('prog-tambah').onclick=function(){if(programTambah_(+document.getElementById('prog-arah').value,document.getElementById('prog-angka').value))programGambar_();};
   document.getElementById('prog-simpan').onclick=programSimpan_;
 }
 // H-3/H+2/H+8 dipakai Blast harian: tidak bisa dihapus. Program bawaan lain dihapus dengan penanda; H tambahan dihapus dari pengaturan.
 function programBisaHapus_(o){return BLAST_PROGRAM_ATUR_.indexOf(o)<0;}
 function programHapus_(o){
   if(_tbl.simpan||_tbl.muat||!_bau.atur||!programBisaHapus_(o))return;
+  if(_bau.membuat){toast('CSV sedang dibuat. Tunggu sebentar.',4000);return;}
   var k=bauKunci_(o),label=bauLabel_(o),bawaan=BLAST_PROGRAM_BAU_.indexOf(o)>=0;
   var buang=function(){
     delete _tbl.ubah[k];_tbl.tambah=_tbl.tambah.filter(function(x){return x!==o;});_bau.pilih=(_bau.pilih||[]).filter(function(x){return x!==o;});
     if(_bau.off===o)bauPilihPeriode_(programSemua_().filter(function(x){return x!==o;})[0]);
   };
   // Baris yang baru ditambahkan dan belum disimpan, atau H tambahan yang belum pernah disimpan: cukup dibuang dari tabel.
-  if((_tbl.tambah.indexOf(o)>=0&&!programIsi_(_bau.atur,k))||(!bawaan&&!_bau.atur[k])){buang();renderBau();return;}
+  if((_tbl.tambah.indexOf(o)>=0&&!programIsi_(_bau.atur,k))||(!bawaan&&!_bau.atur[k])){buang();renderBlast();return;}
   if(!confirm('Hapus Program '+label+'?\n\n'+(bawaan
     ?'Pilihan ini hilang dari Jadwal Blast, juga untuk agen, dan outletnya tidak lagi disembunyikan dari "Semua tanggal". Bisa ditambahkan lagi lewat "Tambah program" (kembali ke pengaturan bawaan).'
     :'Pengaturannya dihapus dari server dan pilihan ini hilang dari Jadwal Blast, juga untuk agen.')+' Program lain tidak berubah.'))return;
-  _tbl.simpan=true;renderBau();
+  _tbl.simpan=true;programGambar_();
   bauPanggil_({action:'bauAtur'}).then(function(f){
     var semua=bauAturSegar_(f),tulis=bawaan||!!semua[k];
     if(bawaan)semua[k]={termin:'Semua',crm:false,agen:false,hwcz:[],tpl:PROGRAM_HAPUS_};else delete semua[k];
@@ -11256,29 +11335,30 @@ function programHapus_(o){
       _bau.atur=j.atur||semua;_aturBlast.atur=_bau.atur;buang();toast('Program '+label+' dihapus.',4000);
     });
   }).catch(function(e){toast('⚠ Hapus gagal: '+String(e&&e.message||e)+'. Buka ulang tabel untuk memastikan.',6000);})
-  .then(function(){_tbl.simpan=false;if(blastBau&&currentTab==='blast')renderBau();});
+  .then(function(){_tbl.simpan=false;if(currentTab==='blast')renderBlast();});
 }
 // Daftar diambil langsung; pengaturan leader harus termuat dulu supaya termin/CRM/potensi tersimpan yang dipakai.
 function blastProgramAmbil_(){
   blastAntre=false;
-  if(_bau.data||_bau.muat||_bau.gabung&&!_bau.hariIni)return;
+  if(_bau.data||_bau.muat)return;
   if(!_bau.atur){blastAntre=true;bauAturMuat_();return;}
-  if(_bau.hariIni){var offs=blastHariIniOffs_();if(!offs.length){renderBau();return;}_bau.pilih=offs;bauMuatGabung_();return;}
+  if(_bau.gabung){
+    if(_bau.hariIni)_bau.pilih=blastHariIniOffs_();
+    else if(!Auth.isSuperior()){var b=bauPeriodeAgen_();_bau.pilih=_bau.pilih.filter(function(o){return b.indexOf(o)>=0;});}
+    if(!_bau.pilih.length){renderBau();return;}
+    bauMuatGabung_();return;
+  }
   if(!Auth.isSuperior()&&bauPeriodeAgen_().indexOf(_bau.off)<0){renderBau();return;}
   bauMuat_('wo');
 }
 function renderBlast(){
-  if(blastBau){
-    var el=document.getElementById('tab-content');
-    el.innerHTML=blastProgramBar_()+'<div id="blast-bau-wadah"></div>';
-    renderBau();return;
-  }
+  // v27: satu halaman. Panel atas, Pengaturan program, dan Jadwal Blast selalu ada; memilih daftar H hanya mengganti isi di bawahnya.
+  var utama=!blastBau,aktif=document.activeElement,kursorCari=aktif&&aktif.id==='bau-cari'?aktif.selectionStart:null;
   bauAturMuat_();
-  if(_cekNomor.status==='belum'||_cekNomor.kunci!==cekNomorKunci_())setTimeout(cekNomorMuat_,0);
+  if(utama&&(_cekNomor.status==='belum'||_cekNomor.kunci!==cekNomorKunci_()))setTimeout(cekNomorMuat_,0);
   var isSup=Auth.isSuperior();
-  saringMuatBilaPerlu_();
-  aturMuatBilaPerlu_();
-  var rows=blastFilteredRows();
+  if(utama){saringMuatBilaPerlu_();aturMuatBilaPerlu_();tagihanMuatBilaPerlu_();}
+  var rows=utama?blastFilteredRows():[];
   var tpls=Templates.getAll();
 
   var tplOpts=tpls.map(function(t){return'<option value="'+t.id+'">'+t.name+'</option>';}).join('');
@@ -11297,8 +11377,8 @@ function renderBlast(){
       +'</div></td></tr>';
   }).join('');
 
-  var blastSlice=blastPageSlice(rows.length);
-  var tableRows=blastTableRowsHtml(rows.slice(blastSlice.from,blastSlice.to));
+  var blastSlice=utama?blastPageSlice(rows.length):null;
+  var tableRows=utama?blastTableRowsHtml(rows.slice(blastSlice.from,blastSlice.to)):'';
   var blastAgentOptsArr=AGENTS.map(function(a){return{value:a,label:a};});
   // CLM-13 v56: baris batch (metadata, 2mgg). Terbaru dulu (server udah sort + prune).
   var batchRows=(blastBatchesData||[]).map(function(b){
@@ -11347,7 +11427,6 @@ function renderBlast(){
       +(blast27Tampil_(Store.get()).length>1?'<div class="pay-info" style="margin-top:6px">2027: Feb 27 ke atas ikut daftar (juga bagi leader) hanya bila dicentang. Outlet yang punya dua bulan terbuka tampil pada bulan yang lebih baru.</div>':'')
       +'</div>'
     ):'')
-    +(isSup?'<div style="font-size:12px;color:var(--tx3);align-self:start">Saklar Termin &amp; Potensi untuk agen sekarang ada di "⚙ Pengaturan program".</div>':'')
     // CLM-13 v56: panel batch blast (metadata, 2mgg, lintas-leader) — pengganti tab sheet Jul_01/Jul_02.
     +(isSup?(
       '<div class="cfg-panel">'
@@ -11359,6 +11438,9 @@ function renderBlast(){
       +'</div>'
     ):'')
     +'</div>'
+    +blastAturPanel_()
+    +blastProgramBar_()
+    +(!utama?'<div id="blast-bau-wadah"></div>':(''
     +'<div class="frow" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">'
     +'<div style="display:flex;flex-direction:column;gap:4px">'
     +'<input type="text" id="blast-test-phone" placeholder="📞 Nomor test: 628xxx (boleh banyak, pisah koma)" style="padding:7px 10px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur2);color:var(--tx);width:280px;outline:none">'
@@ -11373,10 +11455,6 @@ function renderBlast(){
     // CLM-05 (operator 14 Jul): "Jadwal Blast" = FILTER TABEL (WYSIWYG). Pilih "H-3 hari ini" -> tabel
     // cuma nampilin case yg checkpoint H-3-nya jatuh hari ini = persis yg bakal ke-download. "Semua tanggal"
     // = tampilin semua (planning). Gantiin tombol "Tarik Hari Ini" lama (yg cuma nyeleksi, bikin bingung).
-    +'<select id="tarik-cp-sel" title="Jadwal blast: saring tabel ke case yang checkpoint-nya jatuh HARI INI" style="padding:7px 8px;border:1px solid var(--bdr);border-radius:var(--rs);background:var(--sur2);color:var(--tx);font-size:12px">'
-    +blastJadwalOpsi_()
-    +'</select>'
-    +(isSup?'<button class="btn btn-sec" id="blast-atur-btn">⚙ Pengaturan program</button>':'')
     +'<button class="btn btn-sec" id="sel-all-blast-btn">Pilih Semua</button>'
     +'<button class="btn btn-sec" id="desel-all-blast-btn">Batal</button>'
     +'<label style="font-size:12px;color:var(--tx2);display:flex;align-items:center;gap:4px"><input type="checkbox" id="hide-paid-chk"'+(blastHidePaid?' checked':'')+'>Sembunyikan Lunas / Paid CRM / Self Onboard</label>'
@@ -11426,9 +11504,15 @@ function renderBlast(){
     +'<tbody id="blast-tbody">'+(tableRows||'<tr><td colspan="10" class="empty">Belum ada data</td></tr>')+'</tbody>'
     +'</table></div></div>'
     +'<div style="margin-top:8px;font-size:11px;color:var(--tx3)">🚫 Dummy &nbsp;⚠ GC &nbsp;Baris oranye=Dummy &nbsp;Baris merah=GC &nbsp;🎯 Cadence = checkpoint jatuh hari ini (H-3/H+2/H+8 relatif Expired Date) &nbsp;💡 Status Lunas disinkronisasi dari database'
-    +'<br>✓ Terkirim / ✗ Gagal = bukti kirim aktual dari BROADCASTLOG CLARA (klik 📥 Sync Blast Log di tab Master utk update). 🎯 Tarik Hari Ini otomatis melewati case yang checkpoint-nya udah confirmed terkirim.</div>';
+    +'<br>✓ Terkirim / ✗ Gagal = bukti kirim aktual dari BROADCASTLOG CLARA (klik 📥 Sync Blast Log di tab Master utk update).</div>'));
   tplPasangCari_();
   blastProgramPasang_();
+  programGambar_();
+  if(blastBau){
+    renderBau();
+    if(kursorCari!==null){var kc=document.getElementById('bau-cari');if(kc){kc.focus();kc.setSelectionRange(kursorCari,kursorCari);}}
+    if(!_bau.data&&!_bau.muat&&!_bau.galat)blastProgramAmbil_(); // daftar termuat sendiri
+  }
 }
 
 // ── TAB: KONFIGURASI AKUN (CLM-11 A3) ───────────────────────────────────────
@@ -14881,7 +14965,7 @@ function openCsvModal(){
   selRows=selRows.filter(function(row){if(aturCocok_(row.record,_hariAtur))return true;_luarCsv[row.record.outletId]=1;return false;});
   var _nLuarCsv=Object.keys(_luarCsv).length;
   var _bauCsv={};
-  if(!tarikCp||tarikCp==='all'){var _progCsv=programHariIni_();selRows=selRows.filter(function(row){if(!programKena_(row.record,_hariAtur,_progCsv))return true;_bauCsv[row.record.outletId]=1;return false;});}
+  if(!tarikCp||tarikCp==='all'){var _progCsv=tagihanTempel_(programHariIni_());selRows=selRows.filter(function(row){if(!programKena_(row.record,_hariAtur,_progCsv))return true;_bauCsv[row.record.outletId]=1;return false;});}
   var _nBauCsv=Object.keys(_bauCsv).length;
   if(!selRows.length){
     toast(_nBauCsv?'Pilihan yang masuk program BAU hari ini ('+_nBauCsv+' outlet) tidak ikut di "Semua tanggal". Tidak ada CSV.':_nDisaring?'Semua pilihan ('+_nDisaring+' outlet) disaring pengecualian. Tidak ada CSV.':'Belum ada nomor dipilih. Centang baris, atau klik "Pilih Semua" dulu.');
@@ -17077,6 +17161,7 @@ tabContent.addEventListener('click',function(e){
   }
   else if(tgt.id==='desel-all-blast-btn'){csvSelectedIds.clear();renderBlast();}
   else if(tgt.id==='saring-ulang'){_saring.waktu=0;_saring.galat='';saringMuat_();}
+  else if(tgt.id==='tagihan-ulang'){_tagihan.galat={};saringGambar_();tagihanMuatBilaPerlu_();}
   else if(tgt.id==='cek-nomor-ulang'){_cekNomor.waktu=0;cekNomorMuat_();if(bauDiLayar_())renderBau();else renderBlast();}
   else if(tgt.id==='blast-exphist-clear'){blastExpHistFrom='';blastExpHistTo='';blastPage=0;renderBlast();}
   else if(tgt.id==='blast-prev'){if(blastPage>0){blastPage--;refreshBlastBody();}}
@@ -17267,6 +17352,7 @@ tabContent.addEventListener('change',function(e){
   if(tgt.id==='mj-year-sel'){myJourneyYearSel=tgt.value;renderTab('myjourney');return;}
   if(tgt.id==='mj-agent-sel'){myJourneySelectedAgent=tgt.value||null;renderTab('myjourney');return;}
   if(tgt.id==='mj-yoy-chk'){myJourneyYoyCompare=tgt.checked;renderTab('myjourney');return;}
+  if(tgt.id==='blast-gabung'){blastGabung_(tgt.checked);return;}
   if(tgt.id==='tarik-cp-sel'){blastJadwalPilih_(tgt.value);return;} // CLM-05: Jadwal Blast = filter tabel (WYSIWYG)
   if(tgt.classList.contains('blast-chk')){
     if(tgt.checked)csvSelectedIds.add(tgt.dataset.key);
@@ -17299,12 +17385,6 @@ tabContent.addEventListener('change',function(e){
     BlastHwczGate.setReleased(tgt.dataset.hwcz,tgt.checked);
     BlastHwczGate.push();
     toast((tgt.checked?'Potensi '+tgt.dataset.hwcz+' dibuka':'Potensi '+tgt.dataset.hwcz+' ditutup')+' ke semua agen (Blast WABA)');
-    renderBlast();
-  }
-  if(tgt.classList.contains('checkpoint-gate-chk')){
-    BlastCheckpointGate.setReleased(tgt.dataset.cp,tgt.checked);
-    BlastCheckpointGate.push();
-    toast((tgt.checked?'Program '+tgt.dataset.cp+' ditampilin':'Program '+tgt.dataset.cp+' disembunyiin')+' ke semua agen (Blast WABA)');
     renderBlast();
   }
   if(tgt.classList.contains('bulanan-monthgate-chk')){
