@@ -3574,7 +3574,7 @@ function bauKerangka_(periode,sup,gab,tunggu){
     +blastMsel_('bauPaket','Paket',opsiDari('bauPaket',BLAST_PAKET_ORDER),bauPaket)
     +blastMsel_('bauResp','Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),bauResp)
     +blastMsel_('bauLast','Last Blast',[{value:'blank',label:'Belum pernah diblast'},{value:'ada',label:'Sudah pernah diblast'}],bauLast)
-    +(sup?blastMsel_('bauAgen','Agen',opsiDari('bauAgen',[]),bauAgen)+blastExpHistHtml_('bau-exp-dari','bau-exp-sampai','bau-exp-hapus',_bau.expDari||'',_bau.expSampai||''):'')
+    +(sup?blastMsel_('bauAgen','Agen',opsiDari('bauAgen',[]),bauAgen):'')+blastExpHistHtml_('bau-exp-dari','bau-exp-sampai','bau-exp-hapus',_bau.expDari||'',_bau.expSampai||'')
     +blastCari_('bau-cari',_bau.cari));
   var cadOpsi=AgentsConfig.getAll().filter(function(a){return a.status!=='inactive';}).map(function(a){return'<option value="'+bauHtml_(a.name)+'"'+(a.name===_bau.cadangan?' selected':'')+'>'+bauHtml_(a.name)+'</option>';}).join('');
   var catatan=(tpl?'Isi variabel: '+((tpl.variableMap||[]).map(function(vm){return bauHtml_('{{'+vm.varNum+'}} = '+(vm.field==='custom'?'teks "'+vm.label+'"':bauNamaField_(vm.field)));}).join(' · ')||'tidak ada')+'<br>':'')
@@ -11043,9 +11043,9 @@ function blastFilteredRows(){
   // CLM-05 (operator 14 Jul): filter Termin (Bulanan/Tahunan) + Bulan Expired. Available agen+leader.
   if(blastTerminFilter.length)recs=recs.filter(function(r){return blastTerminFilter.indexOf(r.termin)>=0;});
   if(blastExpMonthFilter.length)recs=recs.filter(function(r){var k=blastExpKey_(r);return!!k&&blastExpMonthFilter.indexOf(k)>=0;});
-  // 22 Agu (operator): range tanggal Exp (Historical), leader-only, beda dari Bln Expired di atas
+  // 22 Agu (operator): range tanggal Exp (Historical) (31 Des: leader + agen), beda dari Bln Expired di atas
   // (yg berbasis Expired Date LATEST + bucket bulan doang, bukan range tanggal presisi).
-  if(isSup&&(blastExpHistFrom||blastExpHistTo))recs=recs.filter(function(r){
+  if(blastExpHistFrom||blastExpHistTo)recs=recs.filter(function(r){
     var s=localDateStr(r.expiredDateHistorical);
     if(!s)return false;
     if(blastExpHistFrom&&s<blastExpHistFrom)return false;
@@ -11649,8 +11649,8 @@ function blastUtamaHtml_(rows,slice,tbody,isSup){
       +blastMsel_('blastPaketFilter','Paket',blastPaketOpts(),blastPaketFilter)
       +blastMsel_('blastRespFilter','Respon',Object.keys(RESP_CATS).map(function(c){return{value:c,label:c};}).concat([{value:'__none__',label:'(Belum ada respon)'}]),blastRespFilter)
       +blastMsel_('blastLastBlastFilter','Last Blast',[{value:'blank',label:'Belum pernah diblast'},{value:'ada',label:'Sudah pernah diblast'}],blastLastBlastFilter)
-      +(isSup?blastMsel_('blastAgentFilter','Agen',AGENTS.map(function(a){return{value:a,label:a};}),blastAgentFilter)
-        +blastExpHistHtml_('blast-exphist-from','blast-exphist-to','blast-exphist-clear',blastExpHistFrom,blastExpHistTo):'')
+      +(isSup?blastMsel_('blastAgentFilter','Agen',AGENTS.map(function(a){return{value:a,label:a};}),blastAgentFilter):'')
+      +blastExpHistHtml_('blast-exphist-from','blast-exphist-to','blast-exphist-clear',blastExpHistFrom,blastExpHistTo)
       +blastCari_('blast-search',blastSearch)),
     opsi:blastOpsi_({fmtMati:true,fmt:'lama',per:'50',cadMati:true,cadOpsi:'',kolomMati:true,ubahId:'blast-tpl-ubah',ubahMati:!_v29.tpl,tambahId:'blast-tpl-tambah',muatId:'blast-muat',
       catatan:'Di "Semua tanggal", Format dan Baris per file dipilih di jendela Buat CSV. Nomor test boleh 0, 1, atau banyak (pisah koma/spasi); masuk ke berkas PERTAMA saja, sebagai baris awal.'})
