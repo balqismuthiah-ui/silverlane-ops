@@ -8968,7 +8968,7 @@ function renderTargetsManage(){
       var wTot=Math.round(wList.reduce(function(a,x){return a+(Number(x.weight)||0);},0)*100)/100;
       var wHtml=wList.length?(' <span style="font-weight:400;color:'+(wTot===100?'var(--grn)':'var(--org)')+'">· bobot komponen '+wTot+'%'+(wTot===100?' ✓':' (idealnya 100%)')+'</span>'):'';
       mgmtRowsArr.push('<tr class="tgt-grp-hdr" data-act="toggle-target-group" data-period="'+t.period+'" style="cursor:pointer;background:var(--sur2)">'
-        +'<td colspan="8" style="font-weight:600">'+(collapsed?'▶':'▼')+' '+t.period+' 26 <span style="font-weight:400;color:var(--tx3)">('+periodCounts[t.period]+' target)</span>'+wHtml+'</td></tr>');
+        +'<td colspan="8" style="font-weight:600">'+(collapsed?'▶':'▼')+' '+t.period+' '+String(claimYearOf_(t.period)).slice(2)+' <span style="font-weight:400;color:var(--tx3)">('+periodCounts[t.period]+' target)</span>'+wHtml+'</td></tr>');
     }
     if(targetGroupCollapsed[t.period])return; // grup lagi di-collapse -- skip baris datanya, header doang yg tampil
     var meta=targetMetricMeta(t.metricKey);
