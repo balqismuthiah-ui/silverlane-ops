@@ -3201,10 +3201,10 @@ function bauLengkapi_(rows,semua,cadangan,hariIni){
   }).forEach(function(r){
     var id=t(r.outletId);if(!id)return;
     var p=peta[id];
-    if(!p)p=peta[id]={agen:'',paket:'',termin:'',hwcz:'',siklus:[],rec:r};
+    if(!p)p=peta[id]={agen:'',paket:'',termin:'',hwcz:'',idm:'',nmm:'',siklus:[],rec:r};
     var tgl=t(r.expiredDateHistorical||r.expiryDate).slice(0,10);
     if(tgl>=dari&&tgl<=sampai)p.siklus.push({tgl:tgl,r:r});
-    [['agen','assignedAgent'],['paket','packageTier'],['termin','termin'],['hwcz','hwcz']].forEach(function(k){
+    [['agen','assignedAgent'],['paket','packageTier'],['termin','termin'],['hwcz','hwcz'],['idm','idMerchant'],['nmm','namaMerchant']].forEach(function(k){
       var v=t(r[k[1]]).trim();if(!p[k[0]]&&v&&v!=='-')p[k[0]]=v;
     });
   });
@@ -3221,6 +3221,7 @@ function bauLengkapi_(rows,semua,cadangan,hariIni){
   rows.forEach(function(row){
     var p=peta[row.outlet];
     var a=p&&p.agen?AgentsConfig.getByName(p.agen):null;
+    row.idMerchant=p?p.idm:'';row.namaMerchant=p?p.nmm:'';
     row.adaData=!!p;row.agenNonaktif=!!a&&a.status==='inactive';
     row.agenAsli=p&&!row.agenNonaktif?p.agen:'';row.agen=row.agenAsli||cadangan||'';row.paketAktif=row.sPaket||(p?p.paket:'');
     row.termin=row.sTermin||(p?p.termin:'');row.hwcz=row.sHwcz||(p?p.hwcz:'');row.respon=p?p.respon:'';row.lunas=!!(p&&p.lunas);
@@ -3321,6 +3322,82 @@ function bauBerkas_(rows,tpl,fmt,perFile,test,nama,kolomH){
       test.map(function(p){return[cleanCsvField(p)].concat(selTest(cols),kolomH?['[TEST]']:[]).join(',');}),0,'_baru');
   }
   return files;
+}
+// v49: merchant dengan 2+ outlet (nomor dan agen sama) = satu pesan gabungan. Kolom = template terdaftar operator {1}..{5}.
+var BAU_GABUNG_KOLOM_=['phone_number','nama_merchant','exp_terdekat','jumlah_outlet','daftar_tagihan','initial_agent'];
+var BAU_GABUNG_OUTLET_MAKS_=5,BAU_GABUNG_PESAN_MAKS_=1024,BAU_GABUNG_DAFTAR_CADANGAN_=380; // batas isi pesan WABA; 380 dipakai bila teks template gabungan tidak ada di dashboard
+// Teks template gabungan = template dashboard bernama '...gabung...' atau '...multi...' yang memuat {{4}} (daftar tagihan).
+function bauTeksTplGabung_(daftarTpl){
+  var t=(daftarTpl||[]).filter(function(x){return x&&/gabung|multi/i.test(String(x.name||''))&&String(x.messageBody||'').indexOf('{{4}}')>=0;})[0];
+  return t?String(t.messageBody):'';
+}
+// Panjang daftar tagihan yang masih muat: pesan jadi (teks template + isian) tidak boleh lebih dari 1024.
+function bauBatasDaftar_(teksTpl,nama,exp,inisial){
+  if(!teksTpl)return BAU_GABUNG_DAFTAR_CADANGAN_;
+  var isi=[nama,exp,String(BAU_GABUNG_OUTLET_MAKS_),'',inisial],kali=0;
+  var tetap=teksTpl.replace(/\{\{([1-5])\}\}/g,function(m,n){if(n==='4')kali++;return isi[n-1];}).length;
+  return Math.floor((BAU_GABUNG_PESAN_MAKS_-tetap)/(kali||1));
+}
+function bauTagihanTpl_(tpl){return!!tpl&&(tpl.variableMap||[]).some(function(vm){return vm.field==='bauVa'||vm.field==='bauTagihan';});}
+function bauTeksGabung_(v){return cleanCsvField(String(v===null||v===undefined?'':v).replace(/[|]/g,'/'));}
+// satu = baris berkas biasa (urutan tetap). gabung = kelompok 2+ outlet. tanpaMerchant = outlet yang tidak bisa digabung karena data merchantnya kosong.
+function bauPisahMerchant_(rows){
+  var g={},urut=[],tanpa={};
+  rows.forEach(function(r,i){
+    var id=String(r.idMerchant||'').trim(),ada=!!id&&!bauKosong_(r.namaMerchant);
+    if(!ada)tanpa[r.outlet]=1;
+    var k=ada?[id,normPhone(r.phone),r.agen||''].join('\u0001'):'\u0002'+i;
+    if(!g[k]){g[k]=[];urut.push(k);}g[k].push(r);
+  });
+  var satu={},gabung=[];
+  urut.forEach(function(k){
+    var outlet={};g[k].forEach(function(r){outlet[r.outlet]=1;});
+    if(Object.keys(outlet).length<2)g[k].forEach(function(r){satu[r.kunci]=1;});else gabung.push(g[k]);
+  });
+  return{satu:rows.filter(function(r){return satu[r.kunci]===1;}),gabung:gabung,tanpaMerchant:Object.keys(tanpa).length};
+}
+// Kelompok -> baris pesan (maks 5 outlet per baris, dan pesan jadi maks 1024 huruf). masalah = isian wajib yang kosong; berkas tidak dibuat bila ada.
+function bauBarisGabung_(gabung,teksTpl){
+  var baris=[],masalah={};
+  gabung.forEach(function(grup){
+    var lihat={},isi=[];
+    grup.slice().sort(function(a,b){return String(a.exp||'').localeCompare(String(b.exp||''))||String((a.f||{}).full_name||'').localeCompare(String((b.f||{}).full_name||''));}).forEach(function(r){
+      var k=r.outlet+'\u0001'+(r.exp||'');if(lihat[k])return;lihat[k]=1;
+      var x={r:r};
+      [['nama','outletName','nama outlet'],['exp','expiryDate','tanggal expired'],['va','bauVa','VA outlet'],['tagihan','bauTagihan','tagihan']].forEach(function(f){
+        var v=bauNilai_({field:f[1]},r);
+        if(v===null||bauKosong_(v)){masalah[f[2]]=(masalah[f[2]]||0)+1;v='';}
+        x[f[0]]=bauTeksGabung_(v);
+      });
+      isi.push(x);
+    });
+    var r0=grup[0],inisial=bauTeksGabung_(bauNilai_({field:'agentInitials'},r0));
+    if(!inisial)masalah['inisial agen']=(masalah['inisial agen']||0)+1;
+    var potong=null;
+    function teks(x,n){return n+') '+x.nama+' (exp '+x.exp.replace(/\s+\d{4}$/,'')+') VA '+x.va+' '+x.tagihan;}
+    isi.forEach(function(x){
+      var t=potong?teks(x,potong.isi.length+1):'';
+      if(!potong||potong.isi.length>=BAU_GABUNG_OUTLET_MAKS_||potong.daftar.length+3+t.length>bauBatasDaftar_(teksTpl,potong.nama,potong.exp,inisial)){
+        potong={phone:r0.phone,nama:bauTeksGabung_(r0.namaMerchant),exp:x.exp,inisial:inisial,isi:[],daftar:''};baris.push(potong);t=teks(x,1);
+      }
+      potong.daftar+=(potong.isi.length?' | ':'')+t;potong.isi.push(x);
+    });
+  });
+  return{baris:baris,masalah:Object.keys(masalah).map(function(k){return k+' kosong di '+masalah[k]+' outlet';})};
+}
+// Rencana unduhan: template tanpa VA/Tagihan = satu berkas seperti biasa; selain itu merchant 2+ outlet dipisah ke berkas gabungan.
+function bauRencana_(rows,tpl){
+  if(!bauTagihanTpl_(tpl))return{satu:rows,baris:[],outletGabung:0,tanpaMerchant:0,masalah:[]};
+  var p=bauPisahMerchant_(rows),g=bauBarisGabung_(p.gabung,bauTeksTplGabung_(Templates.getAll())),o={};
+  p.gabung.forEach(function(grup){grup.forEach(function(r){o[r.outlet]=1;});});
+  return{satu:p.satu,baris:g.baris,outletGabung:Object.keys(o).length,tanpaMerchant:p.tanpaMerchant,masalah:g.masalah};
+}
+function bauBerkasGabung_(baris,perFile,test,nama){
+  var isi=baris.map(function(b){return[cleanCsvField(b.phone),bauSel_(b.nama),bauSel_(b.exp),String(Object.keys(b.isi.reduce(function(o,x){o[x.r.outlet]=1;return o;},{})).length),bauSel_(b.daftar),bauSel_(b.inisial)].join(',');});
+  var uji=test.map(function(p){return[cleanCsvField(p),'[TEST]','[TEST]','2','1) [TEST] | 2) [TEST]','[TEST]'].join(',');});
+  return csvBagiBerkas_(csvPutaran_(baris,isi),perFile,uji.length).map(function(bg,i){
+    return{name:nama+'_multi_outlet'+bg.akhiran+'.csv',content:[BAU_GABUNG_KOLOM_.join(',')].concat(i?[]:uji).concat(bg.baris).join('\n')};
+  });
 }
 function bauTpl_(){return bauTplList_().filter(function(t){return t.id===_bau.tplId;})[0]||null;}
 function bauFmt_(){
@@ -3446,7 +3523,7 @@ function kirimRiwayat_(hp){var d=kirimData_(),h=d&&hp&&d.n[normPhone(hp)];return
 // SATU kiriman menandai paling banyak SATU outlet: outlet yang sudah ditandai log CLARA, lalu yang tanggalnya paling cocok. Berhasil didahulukan dari gagal.
 function kirimKasus_(tambahan){
   var h=Store.get();
-  return (h.records||[]).concat(h.records27||[]).map(function(r){return{id:r.outletId,exp:r.expiryDate,hp:[r.phone,r.response&&r.response.updatedPhone],log:r.blastLog};}).concat(tambahan||[]);
+  return (h.records||[]).concat(h.records27||[]).map(function(r){return{id:r.outletId,mer:r.idMerchant,ag:r.assignedAgent,exp:r.expiryDate,hp:[r.phone,r.response&&r.response.updatedPhone],log:r.blastLog};}).concat(tambahan||[]);
 }
 // Daftar Blast digambar ulang tiap ketikan cari; hasilnya dipakai ulang sebentar selama laporan dan data yang sama.
 var _kirimCp={};
@@ -3456,6 +3533,18 @@ function kirimTandaDaftar_(){
   if(m.d!==d||m.a!==a||m.b!==b||m.n!==a.length+b.length||Date.now()-m.w>=10000)_kirimCp=m={d:d,a:a,b:b,n:a.length+b.length,w:Date.now(),hasil:kirimTandaCp_(kirimKasus_())};
   return m.hasil;
 }
+// v53: nama campaign di portal biasa ditulis tanpa '-' / '+' ('hmin3', 'hplus2', 'hmin_3', 'H min Tahunan', 'Dechmin3'): disamakan dulu dengan H-3 / H+2.
+// Sebelum H harus bukan huruf atau nama bulan; 'Batch-3' dan 'Tambah plus 2' tetap bukan H.
+function kirimNama_(camp){
+  return String(camp||'').replace(/(^|[^A-Za-z]|jan|feb|mar|apr|mei|may|jun|jul|agu|agt|aug|sep|okt|oct|nov|des|dec)H[\s_.\-]*(minus|mins|min|plus|pls)[\s_.\-]*(?=\d{1,2}(?!\d)|tahunan|bulanan)/gi,
+    function(_,a,k){return a+(/[a-z0-9]/i.test(a)?' ':'')+'H'+(k.charAt(0).toLowerCase()==='m'?'-':'+');});
+}
+// v47: semua pola H angka dalam nama campaign ('H-3 / H+2 / H+8' = tiga-tiganya), bukan hanya yang pertama.
+function kirimPola_(camp){
+  var re=/(^|[^A-Za-z])H\s*([+-])\s*(\d{1,2})(?!\d)/gi,s=kirimNama_(camp),x,o={};
+  while((x=re.exec(s)))o[Number(x[2]+x[3])]=1;
+  return o;
+}
 // Hasil: {'outlet|expiry|cp':{status,sentAt,broadcastName}}
 function kirimTandaCp_(kasus){
   var d=kirimData_(),hasil={};if(!d)return hasil;
@@ -3463,41 +3552,50 @@ function kirimTandaCp_(kasus){
   kasus.forEach(function(k){
     var id=String(k.id||''),x=localDateStr(k.exp);if(!id||!x)return;
     var o=gabung[id+'|'+x]||(gabung[id+'|'+x]={id:id,exp:x,hp:{},clara:{}});
+    if(!o.mer&&k.mer)o.mer=String(k.mer).trim();
+    if(!o.ag&&k.ag)o.ag=String(k.ag).trim().toLowerCase();
     (k.hp||[]).forEach(function(n){var h=n?normPhone(n):'';if(!h)return;o.hp[h]=1;(pemilik[h]||(pemilik[h]={}))[id]=1;});
     for(var c in (k.log||{}))if(k.log[c]&&k.log[c].status!=='failed')o.clara[c]=1;
   });
-  var riwayat={};
-  BLAST_CHECKPOINTS.forEach(function(cp){
-    var pasang=[];
-    Object.keys(gabung).forEach(function(kunci){
-      var o=gabung[kunci],hari=null;
-      Object.keys(o.hp).forEach(function(h){
-        var l=h in riwayat?riwayat[h]:(riwayat[h]=kirimRiwayat_(h));if(!l||!l.length)return;
-        hari=hari||checkpointDateStr(o.exp,cp.offsetDays);if(!hari)return;
-        l.forEach(function(e,i){
-          var nama=String(d.kamus[e[3]]||''),prog=kirimProgram_(nama),tgl=e[0].slice(0,10);
-          if(!/^H[+-]\d/.test(prog)||Number(prog.slice(1))!==cp.offsetDays)return;
-          var beda=Math.abs(Math.round((Date.parse(tgl)-Date.parse(hari))/86400000));
+  var riwayat={},pola={},pasang=[];
+  Object.keys(gabung).forEach(function(kunci){
+    var o=gabung[kunci],hari={};
+    Object.keys(o.hp).forEach(function(h){
+      var l=h in riwayat?riwayat[h]:(riwayat[h]=kirimRiwayat_(h));if(!l||!l.length)return;
+      l.forEach(function(e,i){
+        var nama=String(d.kamus[e[3]]||''),p=pola[nama]||(pola[nama]=kirimPola_(nama)),tgl=e[0].slice(0,10);
+        BLAST_CHECKPOINTS.forEach(function(cp){
+          if(!p[cp.offsetDays])return;
+          var hr=cp.key in hari?hari[cp.key]:(hari[cp.key]=checkpointDateStr(o.exp,cp.offsetDays));if(!hr)return;
+          var beda=Math.abs(Math.round((Date.parse(tgl)-Date.parse(hr))/86400000));
           if(!(beda<=BLAST_MATCH_WINDOW_DAYS))return;
           var gagal=e[1]==='g'?1:0,clara=o.clara[cp.key]?1:0;
-          pasang.push({kunci:kunci+'|'+cp.key,id:o.id,kirim:h+'#'+i,waktu:e[0],nama:nama,tgl:tgl,beda:beda,gagal:gagal,
-            urut:[gagal,gagal?clara:1-clara,beda,Object.keys(pemilik[h]).length,e[0],o.id,o.exp].join('\u0001')});
+          var multi=/gabung|multi/i.test(nama)&&!!o.mer; // v52: sama dengan pencarian template dan nama berkas _multi_outlet
+          pasang.push({kasus:kunci,kunci:kunci+'|'+cp.key,id:multi?'merchant:'+o.mer:o.id,multi:multi,outlet:o.id,ag:o.ag||'',beda:beda,kirim:h+'#'+i,nama:nama,tgl:tgl,gagal:gagal,
+            urut:[gagal,gagal?clara:1-clara,beda,Object.keys(pemilik[h]).length,e[0],o.id,o.exp,cp.offsetDays+50].join('\u0001')});
         });
       });
     });
-    pasang.sort(function(a,b){return a.urut<b.urut?-1:a.urut>b.urut?1:0;});
-    var dipakai={};
-    pasang.forEach(function(p){
-      if(hasil[p.kunci]||(p.kirim in dipakai&&dipakai[p.kirim]!==p.id))return;
-      dipakai[p.kirim]=p.id;
-      hasil[p.kunci]={status:p.gagal?'failed':'sent',sentAt:p.tgl,broadcastName:p.nama};
-    });
+  });
+  // v49: campaign bernama '...gabung...' / '...multi...' = satu pesan untuk beberapa outlet satu merchant.
+  // v52: outlet di luar yang pertama hanya ditandai bila dikirim tepat di hari H-nya dan agennya sama; paling banyak 5 outlet per kiriman.
+  // Satu urutan untuk semua program: satu kiriman = satu outlet, dan untuk satu kasus hanya satu program (yang terdekat).
+  pasang.sort(function(a,b){return a.urut<b.urut?-1:a.urut>b.urut?1:0;});
+  var dipakai={},dipakaiKasus={};
+  pasang.forEach(function(p){
+    var s=dipakai[p.kirim];
+    if(hasil[p.kunci]||dipakaiKasus[p.kirim+'|'+p.kasus]||(s&&s.id!==p.id))return;
+    if(s&&p.multi&&!s.outlet[p.outlet]&&(p.beda!==0||p.ag!==s.ag||s.n>=BAU_GABUNG_OUTLET_MAKS_))return;
+    if(!s)s=dipakai[p.kirim]={id:p.id,ag:p.ag,outlet:{},n:0};
+    if(!s.outlet[p.outlet]){s.outlet[p.outlet]=1;s.n++;}
+    dipakaiKasus[p.kirim+'|'+p.kasus]=1;
+    hasil[p.kunci]={status:p.gagal?'failed':'sent',sentAt:p.tgl,broadcastName:p.nama};
   });
   return hasil;
 }
 function kirimTgl_(s,jam){return (+s.slice(8,10))+' '+KIRIM_BLN_[+s.slice(5,7)-1]+(jam&&s.length>10?' '+s.slice(11,16).replace(':','.'):'');}
 function kirimProgram_(camp){
-  var x=/(?:^|[^A-Za-z])H\s*([+-])\s*(\d{1,2}(?!\d)|Tahunan|Bulanan)/i.exec(String(camp||'')); // v45: 'Batch-3' bukan H-3
+  var x=/(?:^|[^A-Za-z])H\s*([+-])\s*(\d{1,2}(?!\d)|Tahunan|Bulanan)/i.exec(kirimNama_(camp)); // v45: 'Batch-3' bukan H-3
   if(!x)return String(camp||'—').slice(0,32);
   var h=x[2].toLowerCase();return'H'+x[1]+(/^\d/.test(h)?h:h.charAt(0).toUpperCase()+h.slice(1));
 }
@@ -3658,7 +3756,7 @@ function bauDaftarHtml_(rows,tpl,kosong){
   var chk='<input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(rows.length&&bauDipilih_(rows).length===rows.length?' checked':'')+'>';
   var th=blastThead_(chk,vms.map(function(vm){return'<th>'+bauHtml_('{{'+vm.varNum+'}} '+(vm.field==='custom'?'teks':bauNamaField_(vm.field)))+'</th>';}).join(''));
   var tandaKirim=bauTandaBlast_(),hariIni=!!_bau.data&&_bau.data.hariIni===saringHariIni_();
-  var lapCp=kirimData_()?kirimTandaCp_(kirimKasus_(rows.map(function(r){return{id:r.outlet,exp:bauExpired_(r.off===undefined?_bau.off:r.off),hp:[r.phone]};}))):{}; // v45
+  var lapCp=kirimData_()?kirimTandaCp_(kirimKasus_(rows.map(function(r){return{id:r.outlet,mer:r.idMerchant,ag:r.agen,exp:bauExpired_(r.off===undefined?_bau.off:r.off),hp:[r.phone]};}))):{}; // v45
   var kecil=function(t){return' <span class="badge badge-gray" style="font-size:10px">'+t+'</span>';};
   var tr=rows.map(function(r,i){
     var tanpa=!r.agenAsli;
@@ -4052,6 +4150,7 @@ function bauUnduh_(){
   var tpl=bauTpl_();if(!tpl){toast('Pilih template dulu.',4000);return;}
   if(_bau.hasil.rows.some(function(r){return!r.f;})){toast('Server belum diperbarui. CSV tidak dibuat.',6000);return;}
   var masalah=bauCekTpl_(tpl,pilih);
+  if(!masalah.length)masalah=bauRencana_(pilih,tpl).masalah;
   if(masalah.length){toast('CSV tidak dibuat: '+masalah.join('; '),8000);return;}
   var seqAwal=_bau.seq,sidik=pilih.map(function(r){return r.kunci;}).join('\u0002');
   bauKonfirmasi_(pilih,tpl,function(){
@@ -4071,7 +4170,10 @@ function bauUnduh_(){
     if(!h.ok){toast('⚠ Preferensi nomor gagal dimuat — CSV TIDAK dibuat. Coba lagi.',6000);return;}
     var susun=function(){
       var nama='bau_'+(d.gabung?'gabungan':bauKunci_(_bau.off).replace('+','p'))+'_'+d.hariIni+'_'+String(tpl.name||'template').replace(/[^A-Za-z0-9_-]+/g,'_');
-      var files=bauBerkas_(h.rows,tpl,fmt,perFile,test,nama,!!d.gabung&&_bau.kolomH);
+      var rc=bauRencana_(h.rows,tpl);
+      if(rc.masalah.length){toast('CSV tidak dibuat: '+rc.masalah.join('; '),8000);return;}
+      var files=bauBerkas_(rc.satu,tpl,fmt,perFile,test,nama,!!d.gabung&&_bau.kolomH).concat(bauBerkasGabung_(rc.baris,perFile,test,nama));
+      var pesan=rc.satu.length+rc.baris.length;
       if(!files.length){toast('Semua nomor tersaring. CSV tidak dibuat.',5000);return;}
       if((h.stop||h.renewal)&&!confirm(h.stop+' nomor "Stop" dan '+h.renewal+' nomor "Renewal saja" dikeluarkan. Lanjut download '+files.length+' berkas?'))return;
       var scope=(d.gabung?d.gabung.map(function(p){return p.off;}):[_bau.off]).map(bauLabel_).join('+');
@@ -4082,7 +4184,7 @@ function bauUnduh_(){
         if(!terus){toast('Download dibatalkan');return;}
         if(seq!==_bau.seq||!bauDiLayar_())return;
         var i=0;(function lanjut(){
-          if(i>=files.length){toast(files.length+' berkas didownload · '+h.rows.length+' pesan');bauCatatBatch_(tpl,fmt,scope,h.rows.length,files.length,nomor);return;}
+          if(i>=files.length){toast(files.length+' berkas didownload · '+pesan+' pesan'+(rc.baris.length?' ('+rc.baris.length+' gabungan multi outlet)':''));bauCatatBatch_(tpl,fmt,scope,pesan,files.length,nomor);return;}
           downloadCSV(files[i].content,files[i].name);i++;setTimeout(lanjut,400);
         })();
       });
@@ -13088,19 +13190,28 @@ function bauPratinjau_(){
 // Konfirmasi Buat CSV daftar H: jendela yang sama dengan "Semua tanggal", berisi ringkasan dan 2 contoh pesan.
 function bauKonfirmasi_(pilih,tpl,lanjut){
   _nomorCsvSeq++; // jendela CSV harian yang tertunda dibatalkan
-  var contoh=pilih.slice(0,2).map(function(r){
+  var rc=bauRencana_(pilih,tpl),pecah=rc.baris.length>0,satu=pecah?rc.satu:pilih,pesan=pecah?rc.satu.length+rc.baris.length:pilih.length;
+  var outlet={};pilih.forEach(function(r){outlet[r.outlet]=1;});
+  var contoh=satu.slice(0,2).map(function(r){
     return'<div style="background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;margin-bottom:8px;font-size:12px"><strong>'+bauHtml_((r.f||{}).full_name||r.outlet)+'</strong> — '+bauHtml_(r.phone)
       +'<pre style="white-space:pre-wrap;margin-top:6px;font-size:11px;color:var(--tx2)">'+bauHtml_(bauPesan_(tpl,r))+'</pre></div>';
   }).join('');
   var fmt=bauFmt_(),per=document.getElementById('bau-perfile');
   document.getElementById('csv-body').innerHTML=
-    '<p style="margin-bottom:12px">Template: <strong>'+bauHtml_(tpl.name)+'</strong> &nbsp;|&nbsp; Baris: <strong>'+pilih.length+'</strong> pesan</p>'
-    +'<div style="background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;margin-bottom:12px;font-size:12px;white-space:pre-line">'+bauHtml_(bauRingkas_(pilih.length,tpl))
+    '<p style="margin-bottom:12px">Template: <strong>'+bauHtml_(tpl.name)+'</strong> &nbsp;|&nbsp; Baris: <strong>'+(pecah?Object.keys(outlet).length+'</strong> outlet':pilih.length+'</strong> pesan')+'</p>'
+    +'<div style="background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;margin-bottom:12px;font-size:12px;white-space:pre-line">'+bauHtml_(bauRingkas_(pesan,tpl))
     +'\nFormat: '+(fmt==='lama'?'Lama':fmt==='baru'?'Baru':'Lama + Baru')+' · Baris per file: '+bauHtml_(per?per.value:'50')+' (ubah di "⚙ Opsi CSV")</div>'
-    +'<div style="margin-bottom:12px"><strong style="font-size:12px">Preview ('+Math.min(2,pilih.length)+' contoh):</strong><div style="margin-top:8px">'+contoh+'</div></div>';
+    +(pecah?'<div id="bau-dua-berkas" style="border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;margin-bottom:12px;font-size:12px">'
+      +(rc.satu.length?'<strong>Akan diunduh 2 berkas</strong><div>1. Satu outlet: '+rc.satu.length+' pesan (format sekarang, template ini)</div><div>2. ':'<strong>Akan diunduh 1 berkas</strong><div>')
+      +'Multi outlet (_multi_outlet): '+rc.baris.length+' pesan untuk '+rc.outletGabung+' outlet (template gabungan yang sudah didaftarkan)</div>'
+      +(rc.tanpaMerchant?'<div style="color:var(--tx3);margin-top:4px">'+rc.tanpaMerchant+' outlet tanpa data merchant ikut berkas satu outlet</div>':'')+'</div>'
+      :rc.tanpaMerchant?'<div style="color:var(--tx3);font-size:12px;margin-bottom:12px">'+rc.tanpaMerchant+' outlet tanpa data merchant tidak digabung</div>':'')
+    +(contoh?'<div style="margin-bottom:12px"><strong style="font-size:12px">Preview ('+Math.min(2,satu.length)+' contoh):</strong><div style="margin-top:8px">'+contoh+'</div></div>':'')
+    +(pecah?'<div style="margin-bottom:12px"><strong style="font-size:12px">Contoh berkas multi outlet:</strong><div style="background:var(--sur2);border:1px solid var(--bdr);border-radius:var(--rs);padding:10px;margin-top:8px;font-size:12px">'
+      +bauHtml_(rc.baris[0].nama)+' · expired terdekat '+bauHtml_(rc.baris[0].exp)+' · '+rc.baris[0].isi.length+' outlet · agen '+bauHtml_(rc.baris[0].inisial)+'<br>'+bauHtml_(rc.baris[0].daftar)+'</div></div>':'');
   var b=document.getElementById('csv-download-btn');
-  b.disabled=false;b.textContent='⬇ Download CSV';
-  b.onclick=function(){closeModal('csv-modal');lanjut();};
+  b.disabled=false;b.textContent=pecah&&rc.satu.length?'⬇ Download CSV (2 berkas)':'⬇ Download CSV';
+  b.onclick=function(){b.textContent='⬇ Download CSV';closeModal('csv-modal');lanjut();};
   openModal('csv-modal');
 }
 function openTestPreview(){
