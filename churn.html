@@ -3441,9 +3441,63 @@ function kirimGambar_(){
   if(blastBau)bauGambarSaring_();else refreshBlastBody();
 }
 function kirimRiwayat_(hp){var d=kirimData_(),h=d&&hp&&d.n[normPhone(hp)];return h&&h.filter(function(e){return e&&typeof e[0]==='string'&&KIRIM_ST_[e[1]];})||null;}
+// v45: tanda H-3/H+2/H+8 diambil dari laporan portal (bauKirim); log CLARA hanya bila laporan tidak memberi kiriman ke kasus itu.
+// Yang dihitung hanya campaign bernama program itu, dikirim dalam BLAST_MATCH_WINDOW_DAYS dari hari programnya.
+// SATU kiriman menandai paling banyak SATU outlet: outlet yang sudah ditandai log CLARA, lalu yang tanggalnya paling cocok. Berhasil didahulukan dari gagal.
+function kirimKasus_(tambahan){
+  var h=Store.get();
+  return (h.records||[]).concat(h.records27||[]).map(function(r){return{id:r.outletId,exp:r.expiryDate,hp:[r.phone,r.response&&r.response.updatedPhone],log:r.blastLog};}).concat(tambahan||[]);
+}
+// Daftar Blast digambar ulang tiap ketikan cari; hasilnya dipakai ulang sebentar selama laporan dan data yang sama.
+var _kirimCp={};
+function kirimTandaDaftar_(){
+  var d=kirimData_();if(!d)return{};
+  var h=Store.get(),a=h.records||[],b=h.records27||[],m=_kirimCp;
+  if(m.d!==d||m.a!==a||m.b!==b||m.n!==a.length+b.length||Date.now()-m.w>=10000)_kirimCp=m={d:d,a:a,b:b,n:a.length+b.length,w:Date.now(),hasil:kirimTandaCp_(kirimKasus_())};
+  return m.hasil;
+}
+// Hasil: {'outlet|expiry|cp':{status,sentAt,broadcastName}}
+function kirimTandaCp_(kasus){
+  var d=kirimData_(),hasil={};if(!d)return hasil;
+  var gabung={},pemilik={};
+  kasus.forEach(function(k){
+    var id=String(k.id||''),x=localDateStr(k.exp);if(!id||!x)return;
+    var o=gabung[id+'|'+x]||(gabung[id+'|'+x]={id:id,exp:x,hp:{},clara:{}});
+    (k.hp||[]).forEach(function(n){var h=n?normPhone(n):'';if(!h)return;o.hp[h]=1;(pemilik[h]||(pemilik[h]={}))[id]=1;});
+    for(var c in (k.log||{}))if(k.log[c]&&k.log[c].status!=='failed')o.clara[c]=1;
+  });
+  var riwayat={};
+  BLAST_CHECKPOINTS.forEach(function(cp){
+    var pasang=[];
+    Object.keys(gabung).forEach(function(kunci){
+      var o=gabung[kunci],hari=null;
+      Object.keys(o.hp).forEach(function(h){
+        var l=h in riwayat?riwayat[h]:(riwayat[h]=kirimRiwayat_(h));if(!l||!l.length)return;
+        hari=hari||checkpointDateStr(o.exp,cp.offsetDays);if(!hari)return;
+        l.forEach(function(e,i){
+          var nama=String(d.kamus[e[3]]||''),prog=kirimProgram_(nama),tgl=e[0].slice(0,10);
+          if(!/^H[+-]\d/.test(prog)||Number(prog.slice(1))!==cp.offsetDays)return;
+          var beda=Math.abs(Math.round((Date.parse(tgl)-Date.parse(hari))/86400000));
+          if(!(beda<=BLAST_MATCH_WINDOW_DAYS))return;
+          var gagal=e[1]==='g'?1:0,clara=o.clara[cp.key]?1:0;
+          pasang.push({kunci:kunci+'|'+cp.key,id:o.id,kirim:h+'#'+i,waktu:e[0],nama:nama,tgl:tgl,beda:beda,gagal:gagal,
+            urut:[gagal,gagal?clara:1-clara,beda,Object.keys(pemilik[h]).length,e[0],o.id,o.exp].join('\u0001')});
+        });
+      });
+    });
+    pasang.sort(function(a,b){return a.urut<b.urut?-1:a.urut>b.urut?1:0;});
+    var dipakai={};
+    pasang.forEach(function(p){
+      if(hasil[p.kunci]||(p.kirim in dipakai&&dipakai[p.kirim]!==p.id))return;
+      dipakai[p.kirim]=p.id;
+      hasil[p.kunci]={status:p.gagal?'failed':'sent',sentAt:p.tgl,broadcastName:p.nama};
+    });
+  });
+  return hasil;
+}
 function kirimTgl_(s,jam){return (+s.slice(8,10))+' '+KIRIM_BLN_[+s.slice(5,7)-1]+(jam&&s.length>10?' '+s.slice(11,16).replace(':','.'):'');}
 function kirimProgram_(camp){
-  var x=/H\s*([+-])\s*(\d{1,2}(?!\d)|Tahunan|Bulanan)/i.exec(String(camp||''));
+  var x=/(?:^|[^A-Za-z])H\s*([+-])\s*(\d{1,2}(?!\d)|Tahunan|Bulanan)/i.exec(String(camp||'')); // v45: 'Batch-3' bukan H-3
   if(!x)return String(camp||'—').slice(0,32);
   var h=x[2].toLowerCase();return'H'+x[1]+(/^\d/.test(h)?h:h.charAt(0).toUpperCase()+h.slice(1));
 }
@@ -3575,9 +3629,10 @@ function bauSelBlast_(r,peta){
   var p=peta[String(r.outlet)];return p?fmtRelativeBlast(p.last||null):'—';
 }
 // Kolom "Program" daftar H: hari program, atau bukti kirim H-3/H+2/H+8 siklus itu.
-function bauProgramSel_(r,peta,hariIni){
+function bauProgramSel_(r,peta,hariIni,lap){
   var off=r.off===undefined?_bau.off:r.off,cp=BLAST_CHECKPOINTS.filter(function(c){return c.offsetDays===off;})[0];
-  var p=peta[String(r.outlet)],b=cp&&p&&p.cp[cp.key+'|'+bauExpired_(off)];
+  var p=peta[String(r.outlet)],x=cp&&bauExpired_(off);
+  var b=cp&&((lap&&lap[r.outlet+'|'+x+'|'+cp.key])||(p&&p.cp[cp.key+'|'+x])); // v45
   if(b)return'<span class="badge '+(b.status==='failed'?'badge-red':'badge-grn')+'" style="font-size:10px">'+cp.label+(b.status==='failed'?' ✗ gagal':' ✓ terkirim')+'</span>';
   return hariIni?'<span class="badge badge-org" style="font-size:10px">'+bauLabel_(off)+' hari ini</span>':bauLabel_(off);
 }
@@ -3603,6 +3658,7 @@ function bauDaftarHtml_(rows,tpl,kosong){
   var chk='<input type="checkbox" id="bau-semua"'+(_bau.membuat?' disabled':'')+(rows.length&&bauDipilih_(rows).length===rows.length?' checked':'')+'>';
   var th=blastThead_(chk,vms.map(function(vm){return'<th>'+bauHtml_('{{'+vm.varNum+'}} '+(vm.field==='custom'?'teks':bauNamaField_(vm.field)))+'</th>';}).join(''));
   var tandaKirim=bauTandaBlast_(),hariIni=!!_bau.data&&_bau.data.hariIni===saringHariIni_();
+  var lapCp=kirimData_()?kirimTandaCp_(kirimKasus_(rows.map(function(r){return{id:r.outlet,exp:bauExpired_(r.off===undefined?_bau.off:r.off),hp:[r.phone]};}))):{}; // v45
   var kecil=function(t){return' <span class="badge badge-gray" style="font-size:10px">'+t+'</span>';};
   var tr=rows.map(function(r,i){
     var tanpa=!r.agenAsli;
@@ -3613,7 +3669,7 @@ function bauDaftarHtml_(rows,tpl,kosong){
       +'<td>'+tandaAgen+'</td>'
       +[r.termin,r.paketAktif,r.hwcz].map(function(v){return'<td>'+bauHtml_(v||'—')+'</td>';}).join('')
       +'<td>'+(r.exp?fmtDate(r.exp):'—')+'</td>'
-      +'<td>'+bauProgramSel_(r,tandaKirim,hariIni)+'</td>'
+      +'<td>'+bauProgramSel_(r,tandaKirim,hariIni,lapCp)+'</td>'
       +'<td>'+(r.lunas?payBadge('paid'):'<span class="badge badge-gray">Belum Bayar</span>')+'</td>'
       +'<td>'+bauHtml_(r.respon||'—')+'</td>'
       +'<td>'+kirimSel_(r.phone,bauSelBlast_(r,tandaKirim),(tandaKirim[String(r.outlet)]||{}).last)+'</td>'
@@ -5163,7 +5219,7 @@ function revKeyOrd_(k){var p=String(k).split('-');return p.length===2?(+p[0])*12
 // Hanya Upsell Tim yang dibaca dengan tahun 2026 eksplisit (My Journey), dan hanya ia yang membawa syncedAt.
 function revTrust_(month,k,v){
   if(!v)return null;
-  if(k!==month||claimYearOf_(month)===2026)return v;
+  if(k!==month||claimYearOf_(month)===2026||v.tahun===2026)return v; // v42: 'tahun' = tahun yang dikonfirmasi server saat disimpan
   var t=Date.parse(v.syncedAt||'');if(isNaN(t))return v; // tanpa cap = disimpan sebelum 16 Okt 2026
   var d=new Date(t+25200000); // WIB
   return d.getUTCFullYear()*12+d.getUTCMonth()<2027*12+MONTH_KEYS.indexOf(month)?v:null;
@@ -5927,6 +5983,19 @@ var gcFlagMap={};
 var GC_NEEDCHECK_KATEGORI='Need check Get Contact'; // CLM-09: samain persis string GAS
 var GAS_URL='https://script.google.com/macros/s/AKfycbyuzEjH2n5o0lMipJaouFOb-qIECYi-J2MbNWJ4h6XWuL7lRa6n8v5r44ltxesz46OPtw/exec'; // 22 Agu: pindah ke deployment "NEWNEW" -- deployment lama (di atas) ternyata TERPISAH dari NEWNEW (nggak ikut ke-update pas redeploy versi baru), padahal churn.html masih manggil yang lama selama ini. NEWNEW yang bawa fix getData() baca KLOPOS langsung + filter ID-Outlet-kosong (lihat scoping_opsi3_leg_klopos.md). POST masih 405 di NEWNEW juga -- belum kefix, itu issue terpisah.
 var syncMonthFilter='';
+// v42: nilai 'Sync Bulan' = 'Jan' (2026) atau 'Jan27' (2027); tahun pilihan itu yang dikirim tiap tombol yang memakai dropdown.
+function syncBulanDasar_(){return String(syncMonthFilter||'').replace(/\d+$/,'');}
+function syncBulanTahun_(){return /27$/.test(syncMonthFilter)?2027:2026;}
+function syncBulan27_(){return /27$/.test(syncMonthFilter)?syncMonthFilter:'';}
+// v41: bulan 2027 dari dropdown lewat jalur Sync 2027 (records27), tidak pernah lewat sinkron 2026.
+function sync27Pilih_(mon){
+  if(!y27Visible_())return;
+  if(_y27Syncing){toast('⏳ '+y27NamaSync_()+' sedang berjalan — tunggu sampai selesai.',3000);return;}
+  if(mon==='Jan27'&&!y27PakaiJendela_()){y27SyncKlik_(false);return;}
+  if(!_idbUsable&&mon!==y27BulanKini_()){toast('⚠ Browser ini tidak menyediakan penyimpanan besar (IndexedDB) — '+mon+' tidak dimuat.',8000);return;}
+  toast('Mengambil data '+mon+' (kasus, penugasan, respons)…',5000);
+  y27MuatDaftar_([mon]);
+}
 // (QA round 2b, 13 Jul: var upsellTeamViewSel dihapus -- section Multi-team Upsell Tracker dilebur
 // ke Daily View, view-nya sekarang dropdown dailyViewBucketSel. UPSELL_TEAM_VIEWS/computeUpsellTeamView
 // TETAP ada, dipakai kartu Upselling Nasional CLM+CC.)
@@ -9478,9 +9547,11 @@ function renderMaster(){
     .concat([{value:'__none__',label:'Belum Ada Status'}]);
   var lcOptsArr=masterLifecycleOpts();
   var visitTcOptsArr=masterVisitTcOpts();
-  var monthOpts='<option value="">Semua Bulan (Jan–Des 26)</option>';
-  ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].forEach(function(m){
-    monthOpts+='<option value="'+m+'"'+(syncMonthFilter===m?' selected':'')+'>'+m+' 26</option>';
+  var monthOpts='<option value="">Semua Bulan 2026 (Jan–Des 26)</option>';
+  [['26',''],['27','27']].forEach(function(t){
+    monthOpts+='<optgroup label="20'+t[0]+'">';
+    MONTH_KEYS.forEach(function(m){var v=m+t[1];monthOpts+='<option value="'+v+'"'+(syncMonthFilter===v?' selected':'')+'>'+m+' '+t[0]+'</option>';});
+    monthOpts+='</optgroup>';
   });
   // Build bulan filter options from cohortMonths (each record may belong to multiple months)
   var _bulanSet=new Set();
@@ -9501,7 +9572,7 @@ function renderMaster(){
     +'<select id="sync-month-sel" style="border:none;background:transparent;color:var(--tx);font-size:12px;font-weight:600;outline:none">'+monthOpts+'</select>'
     +'<button class="btn btn-grn" id="sync-gas-btn" style="padding:5px 12px;font-size:12px">🔄 Sync Sheets</button>'
     +'</div>'
-    +'<button class="btn btn-blu" id="sync-assign-btn" style="padding:5px 12px;font-size:12px" title="Import assignment agen dari sheet Assign (sesuai bulan sync)">📥 Sync Agen</button>'
+    +'<button class="btn btn-blu" id="sync-assign-btn" style="padding:5px 12px;font-size:12px" title="Import assignment agen dari sheet Assign (sesuai bulan sync). Pilihan Semua Bulan 2026 hanya menarik bulan 2026 di sekitar bulan berjalan.">📥 Sync Agen</button>'
     +'<button class="btn btn-blu" id="sync-resp-btn" style="padding:5px 12px;font-size:12px" title="Import histori respons & blast dari tab RESPONSES">📥 Sync Respons</button>'
     +'<button class="btn btn-blu" id="sync-upsell-btn" style="padding:5px 12px;font-size:12px" title="Import klaim upsell dari tab UPSELL_CLAIM (biar Sekar lihat klaim semua agen)">📥 Sync Upsell</button>'
     +'<button class="btn btn-blu" id="sync-blastlog-btn" style="padding:5px 12px;font-size:12px" title="Import bukti kirim WABA aktual dari BROADCASTLOG CLARA, cocokkan ke checkpoint H-3/H+2/H+8">📥 Sync Blast Log</button>'
@@ -11302,6 +11373,7 @@ function blastTableRowsHtml(rows){
   var todayStr=localDateStr(new Date().toISOString());
   var isSup=Auth.isSuperior();
   var prevOutlet=null;
+  var lapCp=kirimTandaDaftar_(); // v45
   return rows.map(function(row){
     // CLM-05 (operator 14 Jul): baris PER-NOMOR. Nomor internal/GC & dummy NGGAK bisa diblast -> checkbox
     // di-disable + nggak masuk seleksi. Nomor bersih = checkbox aktif. Group border tiap ganti outlet.
@@ -11316,7 +11388,7 @@ function blastTableRowsHtml(rows){
     var dueToday=checkpointsDueOn(row.expiryDate,todayStr,isSup);
     var cadenceBadge=dueToday.length
       ?dueToday.map(function(cp){
-          var bl=row.record.blastLog&&row.record.blastLog[cp.key];
+          var bl=lapCp[row.record.outletId+'|'+localDateStr(row.expiryDate)+'|'+cp.key]||(row.record.blastLog&&row.record.blastLog[cp.key]); // v46: row.outletId = id kasus, bukan outlet
           if(bl&&bl.status!=='failed')return'<span class="badge badge-grn" style="font-size:10px" title="Terkirim '+fmtDate(bl.sentAt)+' via '+(bl.broadcastName||'-')+'">'+cp.label+' ✓ terkirim</span>';
           if(bl&&bl.status==='failed')return'<span class="badge badge-red" style="font-size:10px" title="Gagal kirim '+fmtDate(bl.sentAt)+' — perlu diulang">'+cp.label+' ✗ gagal</span>';
           return'<span class="badge badge-org" style="font-size:10px">'+cp.label+' hari ini</span>';
@@ -16191,6 +16263,7 @@ function win2026_(){
 function syncFromGAS(opts){
   opts=opts||{};
   if(syncInProgress)return;
+  if(opts.month===undefined&&!opts.auto&&syncBulan27_()){sync27Pilih_(syncBulan27_());return;}
   if(!opts.auto&&!manualSyncAllowed())return;
   syncInProgress=true;
   var btn=document.getElementById('sync-gas-btn');
@@ -16201,7 +16274,7 @@ function syncFromGAS(opts){
   // sekaligus (~40s), sering kena 503 dari GAS. Manual sync tetap bisa pilih "Semua Bulan" dari dropdown.
   // 18 Agu: opts.month (eksplisit) prioritas paling atas -- dipake syncDataSelfMultiMonth buat
   // sekuensial per-bulan (agen nggak punya dropdown syncMonthFilter, itu cuma ada di panel leader).
-  var monthParam=(opts.month!==undefined)?opts.month:(syncMonthFilter||(opts.auto?currentMonthAbbr():''));
+  var monthParam=(opts.month!==undefined)?opts.month:((syncBulan27_()?'':syncMonthFilter)||(opts.auto?currentMonthAbbr():'')); // v41: bulan 2027 tidak pernah masuk penggabungan 2026
   var url=GAS_URL+'?action=data&token='+encodeURIComponent(Auth.getToken()||'');
   if(monthParam)url+='&month='+encodeURIComponent(monthParam);
   // 4 Agu: cache-bust -- ketauan 2 akun beda dapet hasil PERSIS sama berulang kali walau udah
@@ -16320,7 +16393,7 @@ function syncFromGAS(opts){
         writeBackAutoPaidBatch(autoPaidChanged);
       }
       setLastSyncAt(Date.now());
-      var lbl=monthParam?monthParam+' 26':'semua bulan';
+      var lbl=monthParam?monthParam+' 26':'semua bulan 2026';
       toast('Sync '+lbl+': '+imported+' baru, '+updated+' update — '+d.records.length+' total records. Mengambil data agen...',5000);
       renderTab(currentTab);
       // Auto-sync agent assignments for the same month right after data sync
@@ -16413,6 +16486,8 @@ function _mapBlast(raw){
 function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): strict = hanya pemanggil Jan27; sukses = array non-kosong tanpa {error}
   // monthParam: explicit month to pass; if undefined, falls back to global syncMonthFilter
   var mon=(monthParam!==undefined)?monthParam:syncMonthFilter;
+  // v41: tombol Sync Agen dengan bulan 2027 yang datanya belum ada di browser ini -> muat kasus + penugasan + respons
+  if(monthParam===undefined&&/27$/.test(mon)&&!(Store.get().records27||[]).some(function(r){return y27Dalam_(r,[mon]);})){sync27Pilih_(mon);return;}
   var btns=[document.getElementById('sync-assign-btn'),document.getElementById('sync-assign-self-btn')].filter(Boolean);
   var origTexts=btns.map(function(b){return b.textContent;});
   btns.forEach(function(b){b.disabled=true;b.textContent='⏳ Memuat...';});
@@ -16477,7 +16552,7 @@ function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): stri
     toast('Mengambil data assignment agen ('+mon+')… harap tunggu',4000);
     var _fin=false;function finish(ok){if(_fin)return;_fin=true;try{if(typeof onDone==='function')onDone(ok);}catch(e0){console.log('[assign] onDone gagal: '+e0.message);}}
     fetchOneMonth(mon).then(function(json){
-      if(strict&&(!json||json.error||!Array.isArray(json.data)||!json.data.length||!json.data.some(function(x){return /27$/.test(String((x&&x.__tab)||''));})))throw new Error('server membalas tidak valid'+(json&&json.error?' ('+String(json.error).slice(0,60)+')':' (penugasan kosong / bukan tab 2027)'));
+      if((strict||(monthParam===undefined&&/27$/.test(mon)))&&(!json||json.error||!Array.isArray(json.data)||!json.data.length||!json.data.some(function(x){return /27$/.test(String((x&&x.__tab)||''));})))throw new Error('server membalas tidak valid'+(json&&json.error?' ('+String(json.error).slice(0,60)+')':' (penugasan kosong / bukan tab 2027)'));
       var res=mergeRows(json.data||[]);
       renderTab(currentTab);
       toast(res.n2+' agen diupdate dari '+res.total+' baris ['+mon+'] ('+res.nf+' tdk match)',6000);
@@ -16507,7 +16582,7 @@ function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): stri
   // request RINGAN (1 tab doang) + retry sendiri-sendiri, Store.set tiap bulan kelar (bukan nunggu
   // semua) biar 1 bulan gagal nggak nge-drop progress bulan lain.
   var monthsToSync=win2026_(); // 19 Des (sinkron tahun): jendela sadar tahun (hanya bulan 2026); jam WIB
-  if(!monthsToSync.length){restoreButtons();console.log('[assign] jendela 2026 kosong (WIB sudah di 2027+ di luar Jan); tidak ada tab 2026 untuk ditarik');return;} // tanpa toast: jalur ini juga ekor sinkron otomatis
+  if(!monthsToSync.length){restoreButtons();if(monthParam===undefined)toast('Semua Bulan 2026: tidak ada tab Assign 2026 di sekitar bulan berjalan. Pilih bulannya di "Sync Bulan".',6000);console.log('[assign] jendela 2026 kosong (WIB sudah di 2027+ di luar Jan); tidak ada tab 2026 untuk ditarik');return;} // tanpa toast: jalur ini juga ekor sinkron otomatis
   var totalN2=0,totalNf=0,totalRows=0,failedMonths=[];
   function syncMonth(i){
     if(i>=monthsToSync.length){
@@ -16515,7 +16590,7 @@ function syncAssignOnly(monthParam,onDone,strict){ // 27 Okt (paket Jan27): stri
       if(failedMonths.length){
         toast(totalN2+' agen diupdate dari '+totalRows+' baris ('+totalNf+' tdk match) -- TAPI '+failedMonths.length+' bulan gagal disync: '+failedMonths.join(', ')+' (coba sync bulan itu spesifik dari dropdown)',9000);
       }else{
-        toast(totalN2+' agen diupdate dari '+totalRows+' baris, semua '+monthsToSync.length+' bulan tersinkron ('+totalNf+' tdk match)',6000);
+        toast(totalN2+' agen diupdate dari '+totalRows+' baris, tersinkron: '+monthsToSync.join(', ')+' 26 ('+totalNf+' tdk match)',6000);
       }
       restoreButtons();
       return;
@@ -16792,9 +16867,11 @@ var FINANCIALS_SILENT_RETRY_DELAYS_=[8000,20000];
 var FINANCIALS_MANUAL_RETRY_DELAYS_=[3000,8000];
 // 21 Sep: `onDone(ok)` opsional -- dipanggil abis beneran kelar (sukses ATAU semua retry abis gagal),
 // dipake autoSyncFinancialsStores buat bedain throttle 30-menit "sukses" vs "gagal" (lihat di sana).
-function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
-  var mon=(monthParam!==undefined)?monthParam:syncMonthFilter;
+function syncFinancialsOnly(monthParam,silent,_attempt,onDone,tahun){
+  var mon=(monthParam!==undefined)?monthParam:syncBulanDasar_();
   if(!mon){if(!silent)toast('Pilih bulan dulu di "Sync Bulan" sebelum sync financials');return;}
+  var dipilih=tahun||(monthParam===undefined?syncBulanTahun_():claimYearOf_(mon)); // v42: tahun pilihan dropdown; sinkron otomatis tetap tahun berjalan
+  if(dipilih>claimYearOf_(mon)){if(!silent)toast(mon+' '+String(dipilih).slice(2)+' belum berjalan — belum ada data Financials.',5000);if(onDone)onDone(false);return;}
   var attempt=_attempt||0;
   var btn=document.getElementById('sync-financials-btn');
   if(btn&&!silent){btn.disabled=true;btn.textContent='⏳ Memuat...';}
@@ -16808,7 +16885,7 @@ function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
   // live udah beda, angka di dashboard SAMA SEKALI nggak berubah -- ciri response ke-cache browser
   // (URL identik tiap kali: action+month+token doang), bukan gagal fetch. Timestamp unik maksa
   // request dianggap baru.
-  var want=claimYearOf_(mon); // tahun dikunci saat permintaan dikirim (respons bisa tiba sesudah pergantian tahun)
+  var want=dipilih; // tahun dikunci saat permintaan dikirim (respons bisa tiba sesudah pergantian tahun)
   var url=GAS_URL+'?action=financials&month='+encodeURIComponent(mon)+'&year='+want+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
 
   function resetBtn(){var b=document.getElementById('sync-financials-btn');if(b&&!silent){b.disabled=false;b.textContent='📥 Sync Financials';}}
@@ -16826,10 +16903,10 @@ function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
     }).catch(function(err){
       var delays=silent?FINANCIALS_SILENT_RETRY_DELAYS_:FINANCIALS_MANUAL_RETRY_DELAYS_;
       if(err.message!=='unauthorized'&&!err.noRetry&&attempt<delays.length){
-        setTimeout(function(){syncFinancialsOnly(mon,silent,attempt+1,onDone);},delays[attempt]);
+        setTimeout(function(){syncFinancialsOnly(mon,silent,attempt+1,onDone,want);},delays[attempt]);
         return; // JANGAN resetBtn() -- masih ada retry pending, tombol tetep disabled/⏳ sampe beneran kelar
       }
-      if(!silent)toast(err.name==='AbortError'?'Timeout — coba lagi':'Gagal sync financials: '+err.message,5000);
+      if(!silent)toast(err.name==='AbortError'?'Timeout — coba lagi':err.message==='year_mismatch'?'Server belum bisa mengirim Financials '+mon+' '+String(want).slice(2)+' (hanya '+mon+' '+claimYY_(mon)+'). Data di browser tidak diubah.':'Gagal sync financials: '+err.message,7000);
       if(onDone)onDone(false);
       resetBtn();
     });
@@ -16846,9 +16923,11 @@ function syncFinancialsOnly(monthParam,silent,_attempt,onDone){
 // komentar di sana buat alasan lengkapnya, ketemu HTTP 404 abis cache-bust maksa request beneran fresh).
 var UPSELLTEAM_SILENT_RETRY_DELAYS_=[8000,20000];
 var UPSELLTEAM_MANUAL_RETRY_DELAYS_=[3000,8000];
-function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
-  var mon=(monthParam!==undefined)?monthParam:syncMonthFilter;
+function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone,tahun){
+  var mon=(monthParam!==undefined)?monthParam:syncBulanDasar_();
   if(!mon){if(!silent)toast('Pilih bulan dulu di "Sync Bulan" sebelum sync Upsell Tim');return;}
+  var dipilih=tahun||(monthParam===undefined?syncBulanTahun_():claimYearOf_(mon)); // v42: tahun pilihan dropdown; sinkron otomatis tetap tahun berjalan
+  if(dipilih>claimYearOf_(mon)){if(!silent)toast(mon+' '+String(dipilih).slice(2)+' belum berjalan — belum ada data Upsell Tim.',5000);if(onDone)onDone(false);return;}
   var attempt=_attempt||0;
   var btn=document.getElementById('sync-upsellteam-btn');
   if(btn&&!silent){btn.disabled=true;btn.textContent='⏳ Memuat...';}
@@ -16858,7 +16937,7 @@ function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
   var timer=ctrl?setTimeout(function(){ctrl.abort();},90000):null;
   var opts={method:'GET'};if(ctrl)opts.signal=ctrl.signal;
   // 23 Sep (fix): cache-bust, sama alasan persis syncFinancialsOnly di atas -- lihat komentar di situ.
-  var want=claimYearOf_(mon); // tahun dikunci saat permintaan dikirim
+  var want=dipilih; // tahun dikunci saat permintaan dikirim
   var url=GAS_URL+'?action=upsellteam&month='+encodeURIComponent(mon)+'&year='+want+'&token='+encodeURIComponent(Auth.getToken()||'')+'&_cb='+Date.now();
 
   fetch(url,opts)
@@ -16869,7 +16948,7 @@ function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
       // ini sama sekali, sekarang udah ada (lihat gas_full_clm07_auth.md), tapi handler ini masih
       // literally cherry-pick 3 field lama doang, bakal DIAM-DIAM BUANG field baru kalau nggak ditambah.
       var yErr=revYearError_(json,want);if(yErr){var eY=new Error(yErr);eY.noRetry=true;throw eY;}
-      UpsellTeamStore.setMonth(mon,{roster:json.roster||[],renewals:json.renewals||[],upsell:json.upsell||[],renewalsRaw:json.renewalsRaw||[],upsellRaw:json.upsellRaw||[],syncedAt:new Date().toISOString()},want);
+      UpsellTeamStore.setMonth(mon,{tahun:want,roster:json.roster||[],renewals:json.renewals||[],upsell:json.upsell||[],renewalsRaw:json.renewalsRaw||[],upsellRaw:json.upsellRaw||[],syncedAt:new Date().toISOString()},want);
       // 11 Agu (operator, opsi 3): cache ringkasan bulan ini SEKARANG selagi raw-nya masih ada --
       // begitu raw ke-evict quota nanti, ringkasan ini yg jadi fallback (lihat MyJourneySummaryStore).
       // Sheet RENEWAL & UPSELL 2026 single-year by design, jadi '2026' bukan hardcode baru (konsisten
@@ -16882,10 +16961,10 @@ function syncUpsellTeamOnly(monthParam,silent,_attempt,onDone){
     }).catch(function(err){
       var delays=silent?UPSELLTEAM_SILENT_RETRY_DELAYS_:UPSELLTEAM_MANUAL_RETRY_DELAYS_;
       if(err.message!=='unauthorized'&&!err.noRetry&&attempt<delays.length){
-        setTimeout(function(){syncUpsellTeamOnly(mon,silent,attempt+1,onDone);},delays[attempt]);
+        setTimeout(function(){syncUpsellTeamOnly(mon,silent,attempt+1,onDone,want);},delays[attempt]);
         return; // JANGAN reset tombol -- masih ada retry pending
       }
-      if(!silent)toast(err.name==='AbortError'?'Timeout — coba lagi':'Gagal sync Upsell Tim: '+err.message,5000);
+      if(!silent)toast(err.name==='AbortError'?'Timeout — coba lagi':err.message==='year_mismatch'?'Server belum bisa mengirim Upsell Tim '+mon+' '+String(want).slice(2)+' (hanya '+mon+' '+claimYY_(mon)+'). Data di browser tidak diubah.':'Gagal sync Upsell Tim: '+err.message,7000);
       if(onDone)onDone(false);
       resetUpsellTeamBtn_(silent);
     });
