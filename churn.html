@@ -3328,8 +3328,8 @@ function bauFmt_(){
   var v='';try{v=localStorage.getItem('klopos_csv_format_v1');}catch(e){}
   return v==='baru'||v==='keduanya'?v:'lama';
 }
-function bauPanggil_(payload){
-  return _gasPostWithRetry(payload,0,{timeoutMs:90000,noRetryOnTimeout:true}).then(function(j){
+function bauPanggil_(payload,ms){
+  return _gasPostWithRetry(payload,0,{timeoutMs:ms||90000,noRetryOnTimeout:true}).then(function(j){
     if(!j||j.ok!==true)throw new Error((j&&j.error)||'balasan server tidak sah');
     return j;
   });
@@ -3401,6 +3401,8 @@ function bauLapMuat_(){
 }
 // ---- v35: hasil kirim blast dari report portal (server v29, action bauKirim). Server lama menolak = tampilan tetap seperti v34.
 var _kirim={akun:'',data:null,waktu:0,muat:false},KIRIM_SIMPAN_MS_=600000;
+// v39: kegagalan ditulis di bawah daftar, dicoba ulang sesudah 1 menit (paling banyak 3x), bisa juga lewat tombol.
+var KIRIM_ULANG_MS_=60000,KIRIM_ULANG_MAKS_=3;
 var KIRIM_ST_={b:['✓✓ Dibaca','kirim-b','Dibaca'],s:['✓✓ Sampai','kirim-s','Sampai'],k:['✓ Terkirim','kirim-k','Terkirim'],g:['✗ Gagal','kirim-g','Gagal']};
 var KIRIM_SEBAB_={batas:'Dibatasi Meta (pesan promosi)',tak:'Tidak bisa dikirim ke nomor ini',eksp:'Ditahan Meta (nomor uji coba Meta)',stop:'Penerima menolak pesan promosi',tpl:'Isi template salah/kosong',meta:'Galat dari Meta',lain:'Sebab lain'};
 var KIRIM_BLN_=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
@@ -3409,17 +3411,31 @@ function kirimMuat_(){
   var akun=Auth.getActive();
   if(_kirim.akun!==akun)_kirim={akun:akun,data:null,waktu:0,muat:false};
   if(_kirim.muat||(_kirim.waktu&&Date.now()-_kirim.waktu<KIRIM_SIMPAN_MS_))return;
-  var k=_kirim;k.muat=true;
+  var k=_kirim;k.muat=true;k.galat='';
   bauPanggil_({action:'bauKirim'}).then(function(j){
     if(k!==_kirim)return;k.muat=false;
     var m=document.getElementById('csv-modal');if(m&&m.classList.contains('open')){k.waktu=0;return;}
     k.waktu=Date.now();
-    if(j.n&&j.kamus){k.data=j;kirimGambar_();}
-  }).catch(function(){if(k!==_kirim)return;k.muat=false;k.waktu=Date.now();});
+    if(!j.n||!j.kamus)throw new Error('balasan server tidak sah');
+    k.data=j;k.gagal=0;kirimGambar_();
+  }).catch(function(e){
+    if(k!==_kirim)return;k.muat=false;k.galat=String(e&&e.message||e).slice(0,120);k.gagal=(k.gagal||0)+1;
+    var lagi=k.gagal<=KIRIM_ULANG_MAKS_;
+    k.waktu=Date.now()-(lagi?KIRIM_SIMPAN_MS_-KIRIM_ULANG_MS_:0);
+    if(lagi)setTimeout(function(){if(k===_kirim&&currentTab==='blast'){kirimMuat_();kirimTulis_();}},KIRIM_ULANG_MS_+500);
+    kirimGambar_();
+  });
 }
+function kirimUlang_(){_kirim.waktu=0;_kirim.gagal=0;kirimMuat_();kirimGambar_();}
+document.addEventListener('click',function(e){
+  if(e.target&&e.target.closest&&e.target.closest('[data-kirim-ulang]')){e.preventDefault();kirimUlang_();}
+});
 // Gambar ulang sesudah data datang; panel filter atau kotak isian yang sedang dipakai tidak ditutup.
+// v40: tulisan muat/gagal diganti di tempat, juga saat layar tidak digambar ulang penuh (kursor di kotak, panel saringan terbuka).
+function kirimTulis_(){var h=kirimCatatan_();Array.prototype.forEach.call(document.querySelectorAll('.kirim-catatan'),function(el){el.innerHTML=h;});}
 function kirimGambar_(){
   if(currentTab!=='blast')return;
+  kirimTulis_();
   var a=document.activeElement;
   if(!document.querySelector('.msel.open')&&!(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))){renderBlast();return;}
   if(blastBau)bauGambarSaring_();else refreshBlastBody();
@@ -3452,8 +3468,10 @@ function kirimTag_(hp,clara){
 function kirimCocok_(tag,pilih){return tag.some(function(t){return pilih.indexOf(t)>=0;});}
 function blastLastLolos_(row){return kirimCocok_(kirimTag_(row.phone,recordLastBlastAt(row.record)),blastLastBlastFilter);}
 function kirimCatatan_(){
-  var d=kirimData_();
-  return d&&d.sampai?' Status di "Last Blast" dari laporan portal, data s.d. '+kirimTgl_(d.sampai,true)+'. Balasan merchant tidak ditampilkan.':'';
+  var d=kirimData_(),k=_kirim.akun===Auth.getActive()?_kirim:null;
+  var galat=k&&k.galat?' <span style="color:var(--red,#dc2626)">Status kirim gagal dimuat: '+bauHtml_(k.galat)+'.</span> <button type="button" class="btn btn-sec" data-kirim-ulang="1" style="font-size:11px;padding:2px 8px">Coba lagi</button>':'';
+  if(d&&d.sampai)return' Status di "Last Blast" dari laporan portal, data s.d. '+kirimTgl_(d.sampai,true)+'. Balasan merchant tidak ditampilkan.'+galat;
+  return k&&k.muat?' Memuat status kirim dari laporan portal…':galat;
 }
 function kirimRinci_(hp){
   var h=kirimRiwayat_(hp);if(!h)return;
@@ -3482,7 +3500,7 @@ function rekapMuat_(){
   if(_rekap.muat)return;
   var k=_rekap;k.muat=true;k.galat='';
   if(currentTab==='baulap')renderBauLap();
-  bauPanggil_({action:'bauKirim',rekap:true}).then(function(j){
+  bauPanggil_({action:'bauKirim',rekap:true},200000).then(function(j){
     if(k!==_rekap)return;k.muat=false;
     if(!j.rekap)throw new Error('balasan server tidak sah');
     var lama=k.data?String(k.data.sampai||'').slice(0,10):'';
@@ -3747,7 +3765,7 @@ function bauKerangka_(periode,sup,gab,tunggu){
     +blastDipilihHtml_('Dipilih: <strong>'+pilih.length+'</strong> dari '+t.rows.length+' pesan <span id="bau-cari-info" style="font-size:11px;color:var(--tx3);margin-left:8px">'+bauCariInfo_(t.rows,lihat)+'</span>')
     +'<div id="bau-daftar">'+bauDaftarHtml_(lihat,tpl,kosong)+'</div>'
     +blastBawahTabel_('<button type="button" class="btn btn-sec" style="font-size:12px;padding:5px 10px;opacity:.4" disabled>◀ Prev</button><span style="font-size:11px;color:var(--tx3)">'+lihat.length+' baris (semua tampil)</span><button type="button" class="btn btn-sec" style="font-size:12px;padding:5px 10px;opacity:.4" disabled>Next ▶</button>',
-      BLAST_LEGENDA_PROGRAM_+kirimCatatan_()+'<br>Hanya baris bercentang yang masuk CSV. Nomor "Stop" belum tersaring di daftar ini (dicek saat tombol Buat CSV ditekan).');
+      BLAST_LEGENDA_PROGRAM_+'<span class="kirim-catatan">'+kirimCatatan_()+'</span>'+'<br>Hanya baris bercentang yang masuk CSV. Nomor "Stop" belum tersaring di daftar ini (dicek saat tombol Buat CSV ditekan).');
   return{gabung:gabung,ket:ket,isi:isi,perlu:perluCadangan&&!_bau.cadangan};
 }
 var BAU_SEBAB_=[['sudahBayar','sudah bayar'],['bukanRenewal','bukan renewal'],['bukanBelumBayar','status bukan Belum Bayar'],['flag','flagging'],['tandaDemoHapusUlang','demo/dihapus/recurring'],['forceActivation','force activation'],['bedaTermin','beda termin'],['bukanCrm','tidak ada di CRM Billing'],['potensi','potensi belum dibuka'],['tagihanBedaDurasi','tagihan tidak cocok durasinya (ditahan)'],['tanpaNomor','tanpa nomor'],['dobel','dobel']];
@@ -11824,7 +11842,7 @@ function blastUtamaHtml_(rows,slice,tbody,isSup){
       '<button class="btn btn-sec" id="blast-prev" style="font-size:12px;padding:5px 10px"'+(slice.totalPages<=1?' disabled':'')+'>◀ Prev</button>'
       +'<span id="blast-count" style="font-size:11px;color:var(--tx3);white-space:nowrap">'+slice.text+'</span>'
       +'<button class="btn btn-sec" id="blast-next" style="font-size:12px;padding:5px 10px"'+(slice.totalPages<=1?' disabled':'')+'>Next ▶</button>',
-      BLAST_LEGENDA_PROGRAM_+kirimCatatan_()+'<br>🚫 Dummy &nbsp;⚠ GC &nbsp;Baris oranye=Dummy &nbsp;Baris merah=GC &nbsp;💡 Status Lunas disinkronisasi dari database'
+      BLAST_LEGENDA_PROGRAM_+'<span class="kirim-catatan">'+kirimCatatan_()+'</span>'+'<br>🚫 Dummy &nbsp;⚠ GC &nbsp;Baris oranye=Dummy &nbsp;Baris merah=GC &nbsp;💡 Status Lunas disinkronisasi dari database'
       +'<br>Termin · Bln Expired = bulan langganan habis · Potensi = segmen lead Hot/Warm/Cold/Zombie · Respon = hasil follow-up · Last Blast = belum/sudah pernah diblast'
       +(isSup?' · Agen kosong = semua agen · Exp (Historical) = tanggal Expired Date Historical (boleh isi salah satu)':''));
 }
