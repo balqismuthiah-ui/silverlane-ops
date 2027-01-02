@@ -1155,8 +1155,11 @@ function computeMetricRaw(metricKey,recs,period){
     // #25: BROADCASTLOG (bukti kirim aktual) jadi sumber SATU-SATUNYA -- fallback blastStatus DIHAPUS
     // 10 Sep (sama alasan kayak recordEverBlasted, lihat catatan di situ: sumbernya udah nggak ke-sync
     // lagi sejak cutover RESPONSES, beku & overstated parah tergantung riwayat browser).
+    var lap=null;
+    if(due.some(function(r){return localDateStr(r.expiryDate)>=COV_MULAI_;})){covMuat_();lap=covTanda_();} // v55
     var done=due.filter(function(r){
       var bl=r.blastLog&&r.blastLog[cpKey];
+      if(lap){var x=localDateStr(r.expiryDate);if(x>=COV_MULAI_)bl=lap[String(r.outletId||'')+'|'+x+'|'+cpKey]||bl;}
       return bl?bl.status!=='failed':false;
     }).length;
     return{actual:due.length?Math.round(done/due.length*100):0,unit:'%',denom:due.length};
@@ -3517,7 +3520,45 @@ function kirimGambar_(){
   if(!document.querySelector('.msel.open')&&!(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))){renderBlast();return;}
   if(blastBau)bauGambarSaring_();else refreshBlastBody();
 }
-function kirimRiwayat_(hp){var d=kirimData_(),h=d&&hp&&d.n[normPhone(hp)];return h&&h.filter(function(e){return e&&typeof e[0]==='string'&&KIRIM_ST_[e[1]];})||null;}
+function kirimRiwayat_(hp,sumber){var d=sumber||kirimData_(),h=d&&hp&&d.n[normPhone(hp)];return h&&h.filter(function(e){return e&&typeof e[0]==='string'&&KIRIM_ST_[e[1]];})||null;}
+// ── v55: Blast Coverage periode Jan 2027+ dari laporan portal (riwayat campaign H per nomor, hanya diminta di sini). ──
+// Expired Des 2026 ke bawah tetap dari log CLARA. Server yang belum mengirim field cp (sebelum v34) = perilaku lama.
+var COV_MULAI_='2027-01-01';
+var _cov={akun:'',data:null,lama:false,waktu:0,muat:false,galat:''},_covTanda=null;
+function covKini_(){var akun=Auth.getActive();if(_cov.akun!==akun)_cov={akun:akun,data:null,lama:false,waktu:0,muat:false,galat:''};return _cov;}
+function covMuat_(){
+  var k=covKini_();
+  if(k.muat||(k.waktu&&Date.now()-k.waktu<KIRIM_SIMPAN_MS_))return;
+  k.muat=true;
+  bauPanggil_({action:'bauKirim',cp:true}).then(function(j){
+    if(k!==_cov)return;
+    if(!j.n||!j.kamus)throw new Error('balasan server tidak sah');
+    k.muat=false;k.waktu=Date.now();k.galat='';k.lama=!j.cp;k.data=j.cp?{kamus:j.kamus,n:j.cp,sampai:j.sampai}:null;covGambar_();
+  }).catch(function(e){
+    if(k!==_cov)return;k.muat=false;k.waktu=Date.now();k.galat=String(e&&e.message||e).slice(0,120);covGambar_();
+  });
+}
+// Gambar ulang Overview / Kelola Target sesudah data datang; tidak saat kotak isian atau jendela sedang dipakai.
+function covGambar_(){
+  if(currentTab!=='overview'&&currentTab!=='targetsmanage')return;
+  var a=document.activeElement;
+  if(document.querySelector('.modal-overlay.open,.msel.open')||(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)))return;
+  renderTab(currentTab);
+}
+function covTanda_(){
+  var d=covKini_().data;if(!d)return null;
+  var h=Store.get(),a=h.records||[],b=h.records27||[],m=_covTanda;
+  if(!m||m.d!==d||m.a!==a||m.b!==b||m.n!==a.length+b.length||Date.now()-m.w>=10000)m=_covTanda={d:d,a:a,b:b,n:a.length+b.length,w:Date.now(),hasil:kirimTandaCp_(kirimKasus_(),d)};
+  return m.hasil;
+}
+// Keterangan kartu. null = bukan Blast Coverage yang bersumber report (metrik lain, periode 2026, atau server lama).
+function covKartu_(t){
+  if(!/^blast_h[-+]\d+$/.test(t.metricKey)||targetTahun_(t)<2027)return null;
+  var k=covKini_();if(k.lama)return null;
+  covMuat_();
+  return{siap:!!k.data,ket:k.data?'Dari report portal s.d. '+kirimTgl_(k.data.sampai,true):k.galat?'Data kirim portal gagal dimuat':'Memuat data kirim portal…'};
+}
+function covCatatan_(teks){return'<div style="font-size:11px;color:var(--tx3);margin-top:4px">'+bauHtml_(teks)+'</div>';}
 // v45: tanda H-3/H+2/H+8 diambil dari laporan portal (bauKirim); log CLARA hanya bila laporan tidak memberi kiriman ke kasus itu.
 // Yang dihitung hanya campaign bernama program itu, dikirim dalam BLAST_MATCH_WINDOW_DAYS dari hari programnya.
 // SATU kiriman menandai paling banyak SATU outlet: outlet yang sudah ditandai log CLARA, lalu yang tanggalnya paling cocok. Berhasil didahulukan dari gagal.
@@ -3546,8 +3587,8 @@ function kirimPola_(camp){
   return o;
 }
 // Hasil: {'outlet|expiry|cp':{status,sentAt,broadcastName}}
-function kirimTandaCp_(kasus){
-  var d=kirimData_(),hasil={};if(!d)return hasil;
+function kirimTandaCp_(kasus,sumber){
+  var d=sumber||kirimData_(),hasil={};if(!d)return hasil;
   var gabung={},pemilik={};
   kasus.forEach(function(k){
     var id=String(k.id||''),x=localDateStr(k.exp);if(!id||!x)return;
@@ -3561,7 +3602,7 @@ function kirimTandaCp_(kasus){
   Object.keys(gabung).forEach(function(kunci){
     var o=gabung[kunci],hari={};
     Object.keys(o.hp).forEach(function(h){
-      var l=h in riwayat?riwayat[h]:(riwayat[h]=kirimRiwayat_(h));if(!l||!l.length)return;
+      var l=h in riwayat?riwayat[h]:(riwayat[h]=kirimRiwayat_(h,sumber));if(!l||!l.length)return;
       l.forEach(function(e,i){
         var nama=String(d.kamus[e[3]]||''),p=pola[nama]||(pola[nama]=kirimPola_(nama)),tgl=e[0].slice(0,10);
         BLAST_CHECKPOINTS.forEach(function(cp){
@@ -8539,9 +8580,17 @@ function renderOverview(){
         return targetCard(meta.label+' <span style="font-size:9px;color:var(--tx3)">(Personal)</span>',resMe.actual,resMe.unit,resMe.effectiveTarget);
       }
       // scope==='team'
+      var cov=covKartu_(t); // v55
+      if(cov&&!isSup){
+        // Akun agen hanya menerima kiriman nomor outletnya sendiri, jadi angka tim tidak dihitung di sini: tampilkan punyanya.
+        var labelSaya=meta.label+' <span style="font-size:9px;color:var(--tx3)">(punya kamu)</span>';
+        if(!cov.siap)return targetCard(labelSaya,'—','','',covCatatan_(cov.ket));
+        var resSaya=computeTargetActual(Object.assign({},t,{scope:'personal',personalOverrides:{}}),recs,me);
+        return targetCard(labelSaya,resSaya.actual,resSaya.unit,t.targetValue,covCatatan_('Dari outlet kamu sendiri · '+cov.ket));
+      }
       var resTeam=computeTargetActual(t,recs);
       if(hotLeadsNoData(resTeam))return targetCard(meta.label+' <span style="font-size:9px;color:var(--tx3)">(Team)</span>','—','','','<div style="font-size:11px;color:var(--tx3);margin-top:4px">Belum ada Hot Leads bulan ini</div>');
-      return targetCard(meta.label+' <span style="font-size:9px;color:var(--tx3)">(Team)</span>',resTeam.actual,resTeam.unit,resTeam.effectiveTarget,null,resTeam.effectiveTargetImproved);
+      return targetCard(meta.label+' <span style="font-size:9px;color:var(--tx3)">(Team)</span>',resTeam.actual,resTeam.unit,resTeam.effectiveTarget,cov?covCatatan_(cov.ket):null,resTeam.effectiveTargetImproved);
     }).join('');
     configurableTargetSection='<div class="ov-section"><div class="ov-section-title">🎯 Progres vs Target ('+currentMonthKey+' '+claimYY_(currentMonthKey)+')</div><div class="grid4">'+progCards+'</div></div>';
   }
