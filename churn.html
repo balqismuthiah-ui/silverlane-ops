@@ -5584,6 +5584,25 @@ function _invIdb_(aksi){
 _storeReady=_storeReady.then(function(){return InvoiceTrackerStore.muat();});
 
 // ── CLM-04 TARGETS STORE (configurable, Sekar CRUD) ─────────────────────────
+// v43: target punya tahun. Baris lama tanpa 'year' memakai aturan tetap targetTahunLama_ (SEMENTARA: dicocokkan ke data sebelum rilis).
+function targetTahunLama_(t){return MONTH_KEYS.indexOf(t&&t.period)>=6?2026:2027;}
+function targetTahun_(t){var y=Number(t&&t.year);return y>=2026?y:targetTahunLama_(t);}
+function targetKunci_(period,th){return th+'-'+period;}
+function targetDariKunci_(k){var p=String(k||'').split('-');return{year:Number(p[0]),period:p[1]};}
+function targetLabel_(period,th){return period+' '+String(th).slice(2);}
+function targetPilihanBulan_(terpilih){
+  return [2026,2027].map(function(th){return'<optgroup label="'+th+'">'+MONTH_KEYS.map(function(m){var k=targetKunci_(m,th);return'<option value="'+k+'"'+(k===terpilih?' selected':'')+'>'+targetLabel_(m,th)+'</option>';}).join('')+'</optgroup>';}).join('');
+}
+// Centang bulan tambahan hanya untuk tahun bulan yang dipilih, supaya "Pilih semua bulan" tidak ikut membuat target tahun lain.
+function targetBulanIsi_(){
+  var th=targetDariKunci_(document.getElementById('target-period-sel').value).year;
+  document.getElementById('target-bulk-all-chk').checked=false;
+  document.getElementById('target-bulk-months').innerHTML=MONTH_KEYS.map(function(m){
+    return'<label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:12px"><input type="checkbox" class="target-bulk-month-chk" value="'+m+'" style="width:auto;margin:0"><span>'+targetLabel_(m,th)+'</span></label>';
+  }).join('');
+}
+// Yang dipakai hitungan: hanya target yang tahunnya sama dengan tahun berjalan bulan itu.
+function targetsBerlaku_(){return Targets.getAll().filter(function(t){return targetTahun_(t)===claimYearOf_(t.period);});}
 var Targets={
   KEY:'klopos_targets_v1',
   getAll:function(){try{var d=JSON.parse(localStorage.getItem(this.KEY)||'null');return d||this.seed();}catch(e){return this.seed();}},
@@ -5605,6 +5624,7 @@ var Targets={
       {id:'tg7',metricKey:'renewal_revenue',period:cm,scope:'team',targetValue:1500000000,targetValueImproved:1620474969,visibleToAgent:true},
       {id:'tg8',metricKey:'renewal_conversion_pct',period:cm,scope:'team',targetValue:82,targetValueImproved:87,visibleToAgent:true}
     ];
+    defaults.forEach(function(x){x.year=claimYearOf_(x.period);});
     this.save(defaults);
     return defaults;
   },
@@ -5621,8 +5641,9 @@ var Targets={
     // ke-2/ke-3 bakal ketemu hasil klik pertama di cache lokal instan, sebelum network round-trip
     // apa pun. TIDAK klaim nutup race cross-device/cross-leader (butuh server-check yg lebih mahal,
     // jauh lebih jarang kejadian drpd rapid-click 1 browser).
-    var dupe=all.find(function(x){return x.metricKey===t.metricKey&&x.period===t.period&&x.scope===t.scope;});
-    if(dupe&&!confirm('Target dengan metrik "'+t.metricKey+'" di bulan '+t.period+' ('+t.scope+') udah ada. Tetap bikin salinan baru?')){
+    if(!t.year)t.year=claimYearOf_(t.period);
+    var dupe=all.find(function(x){return x.metricKey===t.metricKey&&x.period===t.period&&targetTahun_(x)===targetTahun_(t)&&x.scope===t.scope;});
+    if(dupe&&!confirm('Target dengan metrik "'+t.metricKey+'" di bulan '+targetLabel_(t.period,targetTahun_(t))+' ('+t.scope+') udah ada. Tetap bikin salinan baru?')){
       return dupe;
     }
     var withId=Object.assign({},t,{id:uid()});
@@ -5716,7 +5737,7 @@ function syncTargetsFromServer(){
 // existing via stable-sort, nol perubahan visual sampai leader reorder). Reorder cuma nyentuh
 // same-period group (1 bulan = 1 grup mandiri), swap sama tetangga terdekat di grup.
 function targetSortCmp(a,b){
-  var pa=MONTH_KEYS.indexOf(a.period),pb=MONTH_KEYS.indexOf(b.period);
+  var pa=targetTahun_(a)*12+MONTH_KEYS.indexOf(a.period),pb=targetTahun_(b)*12+MONTH_KEYS.indexOf(b.period);
   if(pa!==pb)return pa-pb;
   var sa=(a.sortOrder==null)?1e9:a.sortOrder,sb=(b.sortOrder==null)?1e9:b.sortOrder;
   return sa-sb;
@@ -5739,7 +5760,7 @@ function reorderTarget(id,dir){
     var serverAll=json.data||[];
     var t=serverAll.find(function(x){return x.id===id;});
     if(!t){toast('Target nggak ketemu di server (mungkin baru dihapus leader lain) -- refresh dulu',5000);renderTab(currentTab);return null;}
-    var group=serverAll.filter(function(x){return x.period===t.period;});
+    var group=serverAll.filter(function(x){return x.period===t.period&&targetTahun_(x)===targetTahun_(t);});
     group.sort(function(a,b){var sa=(a.sortOrder==null)?1e9:a.sortOrder,sb=(b.sortOrder==null)?1e9:b.sortOrder;return sa-sb;});
     var pos=group.findIndex(function(x){return x.id===id;});
     var swp=(dir<0)?pos-1:pos+1;
@@ -5822,20 +5843,23 @@ function reorderTarget(id,dir){
 // read-modify-write ke bucket yg sama rawan lost-write (kelas bug yg sama persis kayak insiden
 // sortOrder/busy_lock_timeout sebelumnya). Retry sekali per item, gagal 2x = masuk daftar "cek
 // manual" (pola toast jujur yg sama kayak reorderTarget/Targets.add/delete di atas).
-function dupBulkTargets(fromPeriod,toPeriod){
+function dupBulkTargets(fromKunci,toKunci){
   if(!Auth.isSuperior())return;
-  if(fromPeriod===toPeriod){toast('Bulan sumber dan tujuan harus beda',3000);return;}
+  if(fromKunci===toKunci){toast('Bulan sumber dan tujuan harus beda',3000);return;}
+  var dari=targetDariKunci_(fromKunci),ke=targetDariKunci_(toKunci);
+  var fromPeriod=targetLabel_(dari.period,dari.year),toPeriod=targetLabel_(ke.period,ke.year); // hanya untuk tulisan
   var all=Targets.getAll();
-  var src=all.filter(function(x){return x.period===fromPeriod;});
+  var src=all.filter(function(x){return x.period===dari.period&&targetTahun_(x)===dari.year;});
   if(!src.length){toast('Nggak ada target di bulan '+fromPeriod,3000);return;}
-  var destExisting=all.filter(function(x){return x.period===toPeriod;});
+  var destExisting=all.filter(function(x){return x.period===ke.period&&targetTahun_(x)===ke.year;});
   var skipped=[],toCreate=[];
   src.forEach(function(t){
     var dupe=destExisting.some(function(x){return x.metricKey===t.metricKey&&x.scope===t.scope;});
     if(dupe){skipped.push(t.metricKey);return;}
     var clone=JSON.parse(JSON.stringify(t));
     delete clone.id;
-    clone.period=toPeriod;
+    clone.period=ke.period;
+    clone.year=ke.year;
     clone.sortOrder=null; // jatuh di akhir grup bulan tujuan, tinggal disusun ▲/▼ kalau perlu
     clone.lastEditBy=Auth.getActive();
     clone.lastEditAt=new Date().toISOString();
@@ -7105,7 +7129,7 @@ function buildCatDetailMap(recs,useEff){
 // dipakai Overview DAN snapshot (bulan berjalan maupun bulan lalu). Semantik target sama persis dgn findTeamTarget
 // di renderOverview (fallback hanya kalau baris target belum pernah dibuat).
 function perfCtxForPeriod_(period){
-  var teamT=Targets.getAll().filter(function(t){return t.scope==='team'&&t.period===period;});
+  var teamT=targetsBerlaku_().filter(function(t){return t.scope==='team'&&t.period===period;});
   function ft(key,fb){var t=teamT.find(function(x){return x.metricKey===key;});return t?{regular:t.targetValue,found:true}:{regular:fb,found:false};}
   var n=AGENTS.length||1;
   var mapsT=ft('review_maps',400),appsT=ft('review_playstore',400);
@@ -7156,7 +7180,7 @@ function computePerfTable_(period,recs,ctx){
   ctx=ctx||{};
   var claimMonth=claimStr_(period);
   var terminMap=myJourneyOutletTerminMap(),recsByOutlet=myJourneyRecsByOutletId();
-  var compTargets=Targets.getAll().filter(function(t){
+  var compTargets=targetsBerlaku_().filter(function(t){
     if(ctx.agentView&&!t.visibleToAgent)return false; // agen cuma lihat komponen yang di-set visible
     return t.scope==='personal'&&t.period===period&&(t.metricKey.indexOf('sku:')===0||t.metricKey.indexOf('bundle:')===0||t.metricKey.indexOf('combo:')===0);
   }).sort(targetSortCmp);
@@ -7270,7 +7294,7 @@ function computePerfTable_(period,recs,ctx){
   return hasil;
 }
 function perfFindTeamTarget_(period,metricKey){
-  return Targets.getAll().find(function(t){return t.scope==='team'&&t.period===period&&t.metricKey===metricKey;})||null;
+  return targetsBerlaku_().find(function(t){return t.scope==='team'&&t.period===period&&t.metricKey===metricKey;})||null;
 }
 function perfTableHtml_(d,opts){
   opts=opts||{};
@@ -8040,7 +8064,7 @@ function renderOverview(){
   // ke angka lama persis (nol regresi kalau localStorage belum ke-seed ulang / periode blm dikonfig
   // Sekar) buat 2 metrik yg emang udah lama ada angkanya; Upsell Revenue nggak ada fallback -- "0 jujur",
   // belum ada angka target Rupiah real, kartu-nya nunjukin state "belum dikonfig" sampai Sekar isi.
-  var teamTargetsNow=Targets.getAll().filter(function(t){return t.scope==='team'&&t.period===currentMonthKey;});
+  var teamTargetsNow=targetsBerlaku_().filter(function(t){return t.scope==='team'&&t.period===currentMonthKey;});
   function findTeamTarget(metricKey,fallbackRegular,fallbackImproved){
     var t=teamTargetsNow.find(function(x){return x.metricKey===metricKey;});
     // Fallback CUMA buat "belum pernah dikonfig sama sekali" (t nggak ada). Begitu Sekar bikin row-nya,
@@ -8365,7 +8389,7 @@ function renderOverview(){
 
   // ── CLM-04: Progres vs Target Configurable (semua yg visible, periode bulan ini) ──
   // Team & Personal = scope INDEPENDEN (keputusan Muthia) — nggak ada logic total-personal-harus-match-team.
-  var allTargetsNow=Targets.getAll();
+  var allTargetsNow=targetsBerlaku_();
   // 16 Okt (request operator): komponen upsell (sku:/bundle:/combo:) SEKARANG tampil di tabel "Performa per Agen"
   // (tabel komponen), bukan kartu satu-satu di grid ini -- dibuang dari sini biar tidak dobel.
   function isComponentTarget_(t){var k=String(t.metricKey||'');return k.indexOf('sku:')===0||k.indexOf('bundle:')===0||k.indexOf('combo:')===0;}
@@ -9285,22 +9309,25 @@ function renderTargetsManage(){
   // Count per periode dihitung dari SEMUA target grup (bukan cuma yg kerender), biar label count di
   // header tetap benar pas lagi collapsed.
   var periodCounts={};
-  sortedMgmt.forEach(function(t){periodCounts[t.period]=(periodCounts[t.period]||0)+1;});
+  var kt_=function(t){return targetKunci_(t.period,targetTahun_(t));}; // v43: grup = bulan + tahun
+  var berlaku_=function(t){return targetTahun_(t)===claimYearOf_(t.period);};
+  sortedMgmt.forEach(function(t){periodCounts[kt_(t)]=(periodCounts[kt_(t)]||0)+1;});
   var mgmtRowsArr=[];
   sortedMgmt.forEach(function(t,mi){
-    var isFirstInPeriod=(mi===0)||(sortedMgmt[mi-1].period!==t.period);
-    var isLastInPeriod=(mi===sortedMgmt.length-1)||(sortedMgmt[mi+1].period!==t.period);
+    var isFirstInPeriod=(mi===0)||(kt_(sortedMgmt[mi-1])!==kt_(t));
+    var isLastInPeriod=(mi===sortedMgmt.length-1)||(kt_(sortedMgmt[mi+1])!==kt_(t));
     if(isFirstInPeriod){
-      var collapsed=!!targetGroupCollapsed[t.period];
+      var collapsed=!!targetGroupCollapsed[kt_(t)];
       // total bobot komponen upsell bulan itu (sku:/bundle:/combo: yg punya bobot) -- idealnya 100%
-      var wList=sortedMgmt.filter(function(x){return x.period===t.period&&x.weight!=null&&(x.metricKey.indexOf('sku:')===0||x.metricKey.indexOf('bundle:')===0||x.metricKey.indexOf('combo:')===0);});
+      var wList=sortedMgmt.filter(function(x){return kt_(x)===kt_(t)&&x.weight!=null&&(x.metricKey.indexOf('sku:')===0||x.metricKey.indexOf('bundle:')===0||x.metricKey.indexOf('combo:')===0);});
       var wTot=Math.round(wList.reduce(function(a,x){return a+(Number(x.weight)||0);},0)*100)/100;
       var wHtml=wList.length?(' <span style="font-weight:400;color:'+(wTot===100?'var(--grn)':'var(--org)')+'">· bobot komponen '+wTot+'%'+(wTot===100?' ✓':' (idealnya 100%)')+'</span>'):'';
-      mgmtRowsArr.push('<tr class="tgt-grp-hdr" data-act="toggle-target-group" data-period="'+t.period+'" style="cursor:pointer;background:var(--sur2)">'
-        +'<td colspan="8" style="font-weight:600">'+(collapsed?'▶':'▼')+' '+t.period+' '+String(claimYearOf_(t.period)).slice(2)+' <span style="font-weight:400;color:var(--tx3)">('+periodCounts[t.period]+' target)</span>'+wHtml+'</td></tr>');
+      mgmtRowsArr.push('<tr class="tgt-grp-hdr" data-act="toggle-target-group" data-period="'+kt_(t)+'" style="cursor:pointer;background:var(--sur2)">'
+        +'<td colspan="8" style="font-weight:600">'+(collapsed?'▶':'▼')+' '+targetLabel_(t.period,targetTahun_(t))+' <span style="font-weight:400;color:var(--tx3)">('+periodCounts[kt_(t)]+' target)</span>'+wHtml+'</td></tr>');
     }
-    if(targetGroupCollapsed[t.period])return; // grup lagi di-collapse -- skip baris datanya, header doang yg tampil
+    if(targetGroupCollapsed[kt_(t)])return; // grup lagi di-collapse -- skip baris datanya, header doang yg tampil
     var meta=targetMetricMeta(t.metricKey);
+    var recsT=berlaku_(t)?recs:[]; // v43: target tahun lain / belum berjalan tidak dihitung dari data tahun ini
     var scopeLabel=t.scope==='personal'?'Personal':'Team';
     var targetDisp,actualDisp;
     if(t.metricKey==='upsell_revenue_tier'){
@@ -9312,7 +9339,7 @@ function renderTargetsManage(){
     }else if(t.metricKey==='mrr_per_paket'){
       // CLM-11 Fase F: 5 nilai terpisah per-paket, bukan 1 angka -- sama alasan tier di atas, jangan
       // digabung jadi 1 total yg nyampur beda paket (misleading).
-      var resMrrRow=computeTargetActual(t,recs);
+      var resMrrRow=computeTargetActual(t,recsT);
       targetDisp=MRR_PAKET_TIERS.map(function(tn){return tn.split(' ')[0]+':'+fmtMetricVal(resMrrRow.targets[tn]||0,'Rp');}).join(' · ');
       actualDisp='lihat kartu di Overview';
     }else if(t.metricKey.indexOf('combo:')===0){
@@ -9321,25 +9348,25 @@ function renderTargetsManage(){
       // "Progres vs Target" Overview (comboBadgesHtml).
       var comboComponents=t.components||[];
       targetDisp=comboComponents.length+' komponen: '+comboComponents.map(function(c){return c.label+'≥'+c.threshold;}).join(', ');
-      var totalAchievedAgents=AGENTS.filter(function(ag){return computeTargetActual(t,recs,ag).achieved;}).length;
+      var totalAchievedAgents=AGENTS.filter(function(ag){return computeTargetActual(t,recsT,ag).achieved;}).length;
       actualDisp=totalAchievedAgents+'/'+AGENTS.length+' agen full-combo (lihat kartu di Overview)';
     }else if(t.scope==='personal'){
-      var unitP=computeTargetActual(t,recs,AGENTS[0]).unit;
+      var unitP=computeTargetActual(t,recsT,AGENTS[0]).unit;
       targetDisp='default '+fmtMetricVal(t.targetValue,unitP);
       var isNonAdditive=unitP==='%'||NON_ADDITIVE_METRICS.indexOf(t.metricKey)>=0;
-      var totalActual=AGENTS.concat(departedAgents_()).reduce(function(s,ag){return s+computeTargetActual(t,recs,ag).actual;},0);
+      var totalActual=AGENTS.concat(departedAgents_()).reduce(function(s,ag){return s+computeTargetActual(t,recsT,ag).actual;},0);
       actualDisp=isNonAdditive?'rata2 tim':(fmtMetricVal(totalActual,unitP)+' (total tim)');
     }else if(t.metricKey==='review_maps'||t.metricKey==='review_playstore'||t.metricKey==='review_nps'){
       // 26 Sep (request operator): t.targetValue tersimpan SEKARANG per-agen -- kolom Target di sini
       // tampilin TEAM (computed, konsisten sama kolom Aktual yang emang team-wide), + anotasi angka
       // per-agen asli yang diketik leader, biar nggak kebaca "25" vs actual "187" (nyesatin kayak
       // over-target padahal target beneran 225).
-      var resRev=computeTargetActual(t,recs);
+      var resRev=computeTargetActual(t,recsT);
       targetDisp=fmtMetricVal(resRev.effectiveTarget,resRev.unit)+' <span style="color:var(--tx3)">('+fmtMetricVal(t.targetValue,resRev.unit)+'/agen)</span>';
       if(resRev.effectiveTargetImproved!=null)targetDisp+=' <span style="color:var(--tx3)">/ Improved '+fmtMetricVal(resRev.effectiveTargetImproved,resRev.unit)+'</span>';
       actualDisp=fmtMetricVal(resRev.actual,resRev.unit);
     }else{
-      var resT=computeTargetActual(t,recs);
+      var resT=computeTargetActual(t,recsT);
       targetDisp=fmtMetricVal(t.targetValue,resT.unit);
       // CLM-11 Fase C: tampilin tier Improved di tabel kelola kalau diisi, biar Sekar bisa cek sekilas
       // tanpa buka modal edit tiap kali.
@@ -9347,7 +9374,8 @@ function renderTargetsManage(){
       actualDisp=fmtMetricVal(resT.actual,resT.unit);
     }
     if(t.weight!=null&&(t.metricKey.indexOf('sku:')===0||t.metricKey.indexOf('bundle:')===0||t.metricKey.indexOf('combo:')===0))targetDisp+=' <span style="color:var(--pri);font-weight:600">· bobot '+t.weight+'%</span>';
-    mgmtRowsArr.push('<tr><td>'+meta.label+'</td><td>'+(meta.family==='activity'?'Activity':'Outcome')+'</td><td>'+scopeLabel+'</td><td>'+t.period+' '+String(claimYearOf_(t.period)).slice(2)+'</td>'
+    if(!berlaku_(t))actualDisp='—';
+    mgmtRowsArr.push('<tr><td>'+meta.label+'</td><td>'+(meta.family==='activity'?'Activity':'Outcome')+'</td><td>'+scopeLabel+'</td><td>'+targetLabel_(t.period,targetTahun_(t))+'</td>'
       +'<td>'+targetDisp+'</td>'
       +'<td>'+actualDisp+'</td>'
       +'<td>'+(t.visibleToAgent?'✓':'—')+'</td>'
@@ -9361,8 +9389,9 @@ function renderTargetsManage(){
   });
   var mgmtRows=mgmtRowsArr.join('');
   var curMi=wibNow_().month,nextMi=(curMi+1)%12; // 19 Des (sinkron tahun): WIB; label tahun menurut claimYearOf_ (periode Target tanpa tahun; sama kaidah F0-7B)
-  var monthOptHtml=function(selVal){return MONTH_KEYS.map(function(m){return'<option value="'+m+'"'+(m===selVal?' selected':'')+'>'+m+' '+String(claimYearOf_(m)).slice(2)+'</option>';}).join('');};
-  var mgmtBlankKey=null;sortedMgmt.forEach(function(t){if(!mgmtBlankKey&&y27Blank_(t.period))mgmtBlankKey=t.period;}); // F0-7B: ada target berperiode bulan 2027 -> kolom 'Aktual' berbasis kohor kosong
+  var thIni=wibNow_().year,kunciKini=targetKunci_(MONTH_KEYS[curMi],thIni),kunciDepan=targetKunci_(MONTH_KEYS[nextMi],nextMi?thIni:thIni+1);
+  var monthOptHtml=function(selVal){return targetPilihanBulan_(selVal);};
+  var mgmtBlankKey=null;sortedMgmt.forEach(function(t){if(!mgmtBlankKey&&berlaku_(t)&&y27Blank_(t.period))mgmtBlankKey=t.period;}); // F0-7B: ada target berperiode bulan 2027 -> kolom 'Aktual' berbasis kohor kosong
   document.getElementById('tab-content').innerHTML=
     y27BlankBannerHtml_(mgmtBlankKey)
     +'<div class="ov-section"><div class="ov-section-title">⚙️ Kelola Target Configurable</div>'
@@ -9372,9 +9401,9 @@ function renderTargetsManage(){
     +'<div style="margin-top:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">'
     +'<button class="btn btn-pri" id="add-target-btn" style="font-size:12px;padding:5px 10px">+ Tambah Target</button>'
     +'<span style="color:var(--tx3);font-size:12px;margin-left:8px">Duplikat semua target:</span>'
-    +'<select id="dup-bulk-from-sel" style="font-size:12px;padding:4px 6px">'+monthOptHtml(MONTH_KEYS[curMi])+'</select>'
+    +'<select id="dup-bulk-from-sel" style="font-size:12px;padding:4px 6px">'+monthOptHtml(kunciKini)+'</select>'
     +'<span style="font-size:12px;color:var(--tx3)">→</span>'
-    +'<select id="dup-bulk-to-sel" style="font-size:12px;padding:4px 6px">'+monthOptHtml(MONTH_KEYS[nextMi])+'</select>'
+    +'<select id="dup-bulk-to-sel" style="font-size:12px;padding:4px 6px">'+monthOptHtml(kunciDepan)+'</select>'
     +'<button class="btn btn-sec" id="dup-bulk-btn" style="font-size:12px;padding:5px 10px" title="Salin semua target bulan sumber ke bulan tujuan sekaligus">⎘ Duplikat Semua</button>'
     +'</div>'
     +'</div></div>';
@@ -12846,18 +12875,14 @@ function openTargetModal(id){
   }).join('')+'</optgroup>'):'';
   metricSel.innerHTML=baseMetricOptions+skuMetricOptions;
   var periodSel=document.getElementById('target-period-sel');
-  periodSel.innerHTML=MONTH_KEYS.map(function(m){
-    var isSel=t?(t.period===m):(MONTH_KEYS[wibNow_().month]===m); // 19 Des (sinkron tahun): WIB + label tahun menurut claimYearOf_
-    return'<option value="'+m+'"'+(isSel?' selected':'')+'>'+m+' '+String(claimYearOf_(m)).slice(2)+'</option>';
-  }).join('');
+  periodSel.innerHTML=targetPilihanBulan_(t?targetKunci_(t.period,targetTahun_(t)):targetKunci_(MONTH_KEYS[wibNow_().month],wibNow_().year)); // v43: bulan + tahun
+  periodSel.onchange=function(){if(!id)targetBulanIsi_();};
   // 13 Jul (request Ubay): bulk-apply target ke banyak bulan sekaligus (pilih semua ATAU centang
   // satu-satu) -- CUMA mode Tambah. Edit tetep per-bulan (1 row Targets = 1 bulan by design, Fase E
   // sync-nya upsert-per-id per bulan).
   document.getElementById('target-bulk-months-wrap').style.display=id?'none':'';
   document.getElementById('target-bulk-all-chk').checked=false;
-  document.getElementById('target-bulk-months').innerHTML=id?'':MONTH_KEYS.map(function(m){
-    return'<label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:12px"><input type="checkbox" class="target-bulk-month-chk" value="'+m+'" style="width:auto;margin:0"><span>'+m+'</span></label>';
-  }).join('');
+  if(id)document.getElementById('target-bulk-months').innerHTML='';else targetBulanIsi_();
   document.getElementById('target-value-inp').value=t?t.targetValue:100;
   document.getElementById('target-value-improved-inp').value=(t&&t.targetValueImproved!=null)?t.targetValueImproved:'';
   document.getElementById('target-default-inp').value=t?t.targetValue:10;
@@ -13029,7 +13054,7 @@ function readTargetWeight_(){
   return(isNaN(n)||n<0)?null:Math.min(n,100);
 }
 function saveTarget(){
-  var period=document.getElementById('target-period-sel').value;
+  var pilihan=targetDariKunci_(document.getElementById('target-period-sel').value),period=pilihan.period,tahun=pilihan.year;
   var visibleToAgent=document.getElementById('target-visible-chk').checked;
   // CLM-14: Combo Target -- early-return terpisah, bentuk payload-nya beda total dari target
   // metricKey biasa (components/threshold, bukan targetValue/personalOverrides tunggal), jadi
@@ -13041,7 +13066,7 @@ function saveTarget(){
     if(!components.length){toast('Tambahkan minimal 1 komponen Combo');return;}
     var badComp=components.find(function(c){return!c.sources.length;});
     if(badComp){toast('Komponen "'+(badComp.label||'(tanpa nama)')+'" belum punya sumber angka -- pilih SKU/Upgrade Tier dulu');return;}
-    var comboPayload={metricKey:'combo:'+comboName,period:period,scope:'personal',visibleToAgent:visibleToAgent,components:components,personalOverrides:{},weight:readTargetWeight_()};
+    var comboPayload={metricKey:'combo:'+comboName,period:period,year:tahun,scope:'personal',visibleToAgent:visibleToAgent,components:components,personalOverrides:{},weight:readTargetWeight_()};
     if(targetEditId){
       var existingCombo=Targets.getAll().find(function(x){return x.id===targetEditId;});
       if(existingCombo&&existingCombo.sortOrder!=null)comboPayload.sortOrder=existingCombo.sortOrder;
@@ -13060,7 +13085,7 @@ function saveTarget(){
   var metricKey=document.getElementById('target-metric-sel').value;
   var scope=document.getElementById('target-scope-sel').value;
   if(!metricKey){toast('Pilih metrik terlebih dahulu');return;}
-  var payload={metricKey:metricKey,period:period,scope:scope,visibleToAgent:visibleToAgent};
+  var payload={metricKey:metricKey,period:period,year:tahun,scope:scope,visibleToAgent:visibleToAgent};
   if(metricKey.indexOf('sku:')===0||metricKey.indexOf('bundle:')===0)payload.weight=readTargetWeight_();
   if(scope==='personal'){
     payload.targetValue=parseFloat(document.getElementById('target-default-inp').value)||0;
@@ -17721,6 +17746,7 @@ tabContent.addEventListener('click',function(e){
       var srcT=Targets.getAll().find(function(x){return x.id===id;});
       if(!srcT)return;
       var cloneT=JSON.parse(JSON.stringify(srcT));
+      cloneT.year=targetTahun_(srcT);
       delete cloneT.id;
       cloneT.sortOrder=null;
       cloneT.lastEditBy=Auth.getActive();
